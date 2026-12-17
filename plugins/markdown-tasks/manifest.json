@@ -1,0 +1,13 @@
+{
+  "id": "mardexas.markdown-tasks",
+  "version": "2.0.0",
+  "apiVersion": 2,
+  "minimumApiRevision": 3,
+  "publisher": "mardexas",
+  "entryPoint": "de.mardexas.tasks.MarkdownTasks",
+  "permissions": [
+    "commands", "document.read", "document.edit", "document.selection", "document.structure", "document.paragraphs",
+    "document.caret.read", "document.events.v2", "editor.widgets", "editor.overlays",
+    "editor.keyhooks", "ui.panels", "ui.commands.v2", "workspace.files.read", "workspace.tabs"
+  ]
+}
