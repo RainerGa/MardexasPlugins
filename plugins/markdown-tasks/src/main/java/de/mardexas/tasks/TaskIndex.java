@@ -2,13 +2,13 @@ package de.mardexas.tasks;
 
 import de.richmarkdown.plugins.DocumentEventV2.TextDelta;
 import de.richmarkdown.plugins.DocumentStructure.Paragraph;
+import de.richmarkdown.plugins.TextEdit;
 import java.time.LocalDate;
-import java.time.format.DateTimeParseException;
+import java.time.DateTimeException;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.NavigableMap;
-import java.util.TreeMap;
 import java.util.regex.Pattern;
 
 final class TaskIndex {
@@ -16,7 +16,22 @@ final class TaskIndex {
     private static final Pattern DATE = Pattern.compile("(?:^|\\s)@(\\d{4}-\\d{2}-\\d{2})(?=\\s|$)");
     private static final Pattern IMPORTANT = Pattern.compile("(?:^|\\s)#wichtig(?=\\s|$)", Pattern.CASE_INSENSITIVE | Pattern.UNICODE_CASE);
     private static final Pattern CONTROL = Pattern.compile("[\\p{Cc}\\p{Cf}]");
-    final NavigableMap<Integer, Entry> entries = new TreeMap<>();
+    // A row owns its current offset. The parsed entry stays immutable, including
+    // while a previous view is still handling an action against its revision.
+    private static final class Row {
+        int offset;
+        final Entry entry;
+        Row(int offset, Entry entry) {
+            this.offset = offset;
+            this.entry = entry;
+        }
+        Task task() {
+            Task task = entry.task();
+            return task == null || task.start() == offset ? task : task.shift(offset - task.start());
+        }
+    }
+
+    private final ArrayList<Row> rows = new ArrayList<>();
     private List<Item> visibleItems;
 
     record Task(int start, int end, int marker, int prefixEnd, int indent, boolean completed,
@@ -27,9 +42,7 @@ final class TaskIndex {
         }
     }
 
-    record Entry(Task task, int heading, String title) {
-        Entry shift(int distance) { return task == null ? this : new Entry(task.shift(distance), 0, ""); }
-    }
+    record Entry(Task task, int heading, String title) {}
 
     record Item(Task task, String section, int children, int completeChildren) {
         String title() {
@@ -62,47 +75,138 @@ final class TaskIndex {
     }
 
     static Task task(String line, int start, int end, int indentation) {
+        if (line.indexOf('[') < 0) return null;
         var marker = MARKER.matcher(line);
         if (!marker.find()) return null;
         String body = line.substring(marker.end()).strip();
-        var due = DATE.matcher(body);
-        LocalDate deadline = null;
-        if (due.find()) {
-            try { deadline = LocalDate.parse(due.group(1)); }
-            catch (DateTimeParseException ignored) { /* Leave an invalid date in the label. */ }
+        var due = due(line);
+        int indent = indentation * 4;
+        for (int i = 0; i < marker.end(1); i++) indent += line.charAt(i) == '\t' ? 4 : 1;
+        return new Task(start, end, start + marker.start(2), start + marker.end(), indent,
+                line.charAt(marker.start(2)) != ' ', body.isEmpty() ? "Leere Aufgabe" : label(body),
+                due == null ? null : due.date(), body.indexOf('#') >= 0 && IMPORTANT.matcher(body).find(), body.isEmpty());
+    }
+
+    private record Due(LocalDate date, int start, int end) {}
+
+    private static Due due(String line) {
+        if (line.indexOf('@') < 0) return null;
+        var match = DATE.matcher(line);
+        while (match.find()) {
+            // DATE already verified the fixed-width ASCII fields. LocalDate checks the calendar.
+            int start = match.start(1);
+            try {
+                var date = LocalDate.of(Integer.parseInt(line, start, start + 4, 10),
+                        Integer.parseInt(line, start + 5, start + 7, 10),
+                        Integer.parseInt(line, start + 8, start + 10, 10));
+                return new Due(date, start - 1, match.end());
+            } catch (DateTimeException ignored) { /* Keep invalid dates as ordinary text. */ }
         }
-        return new Task(start, end, start + marker.start(2), start + marker.end(),
-                indentation * 4 + marker.group(1).replace("\t", "    ").length(),
-                marker.group(2).charAt(0) != ' ', body.isBlank() ? "Leere Aufgabe" : label(body),
-                deadline, IMPORTANT.matcher(body).find(), body.isBlank());
+        return null;
+    }
+
+    static TextEdit deadlineEdit(Task task, String line, LocalDate date) {
+        int base = task.start();
+        var due = due(line);
+        if (due == null) {
+            int end = Math.max(task.prefixEnd() - base, line.stripTrailing().length());
+            String separator = end > 0 && Character.isWhitespace(line.charAt(end - 1)) ? "" : " ";
+            return new TextEdit(base + end, base + end, separator + "@" + date);
+        }
+        int start = due.start();
+        int end = due.end();
+        if (date == null) {
+            if (base + start > task.prefixEnd() && line.charAt(start - 1) == ' ') start--;
+            else if (end < line.length() && line.charAt(end) == ' ') end++;
+        }
+        return new TextEdit(base + start, base + end, date == null ? "" : "@" + date);
     }
 
     static String label(String text) {
+        // The usual case is a short plain label. Keep the Unicode-aware fallback
+        // for formatting controls, supplementary characters and truncation.
+        if (text.length() <= 160) {
+            int i = 0;
+            while (i < text.length() && text.charAt(i) >= ' ' && text.charAt(i) < 127) i++;
+            if (i == text.length()) return text.strip();
+        }
         String clean = CONTROL.matcher(text).replaceAll(" ").strip();
         return clean.substring(0, clean.offsetByCodePoints(0, Math.min(160, clean.codePointCount(0, clean.length()))));
     }
 
     void reset(NavigableMap<Integer, Entry> updates) {
-        entries.clear();
-        entries.putAll(updates);
+        rows.clear();
+        updates.forEach((offset, entry) -> rows.add(new Row(offset, entry)));
         visibleItems = null;
+    }
+
+    private int lowerBound(int position) {
+        int low = 0, high = rows.size();
+        while (low < high) {
+            int mid = (low + high) >>> 1;
+            if (rows.get(mid).offset < position) low = mid + 1;
+            else high = mid;
+        }
+        return low;
+    }
+
+    Task lookup(int position, boolean exact) {
+        int i = lowerBound(position);
+        if (i < rows.size() && rows.get(i).offset == position) return rows.get(i).task();
+        return exact || i == 0 ? null : rows.get(i - 1).task();
+    }
+
+    List<Task> around(int caret) {
+        int split = lowerBound(caret);
+        var before = new ArrayList<Task>();
+        int i = split;
+        while (i > 0 && before.size() < 96) {
+            Task task = rows.get(--i).task();
+            if (task != null) before.add(task);
+        }
+        var after = new ArrayList<Task>();
+        for (int j = split; j < rows.size() && before.size() + after.size() < 256; j++) {
+            Task task = rows.get(j).task();
+            if (task != null) after.add(task);
+        }
+        while (after.isEmpty() && i > 0 && before.size() < 256) {
+            Task task = rows.get(--i).task();
+            if (task != null) before.add(task);
+        }
+        var result = new ArrayList<>(before.reversed());
+        result.addAll(after);
+        return result;
     }
 
     void update(int start, int oldEnd, int newEnd, NavigableMap<Integer, Entry> updates) {
         int distance = newEnd - oldEnd;
-        if (distance == 0) {
-            var affected = entries.subMap(start, true, oldEnd, false);
-            if (affected.equals(updates)) return;
-            affected.clear();
-            entries.putAll(updates);
+        int from = lowerBound(start);
+        int tail = lowerBound(oldEnd);
+        if (from == tail && updates.isEmpty()) {
+            if (distance == 0 || tail == rows.size()) return;
+            // No structural change. Section titles and descendant counts survive.
+            if (visibleItems != null) {
+                var shifted = new ArrayList<>(visibleItems);
+                for (int i = shifted.size() - 1; i >= 0; i--) {
+                    Item item = shifted.get(i);
+                    if (item.task().start() < oldEnd) break;
+                    shifted.set(i, new Item(item.task().shift(distance), item.section(),
+                            item.children(), item.completeChildren()));
+                }
+                visibleItems = List.copyOf(shifted);
+            }
+        } else {
             visibleItems = null;
-            return;
         }
-        visibleItems = null;
-        var tail = new TreeMap<>(entries.tailMap(oldEnd, true));
-        entries.tailMap(start, true).clear();
-        entries.putAll(updates);
-        tail.forEach((offset, entry) -> entries.put(offset + distance, entry.shift(distance)));
+        if (distance != 0) {
+            for (int i = tail; i < rows.size(); i++) rows.get(i).offset += distance;
+        }
+        if (from < tail) rows.subList(from, tail).clear();
+        if (!updates.isEmpty()) {
+            var replacement = new ArrayList<Row>(updates.size());
+            updates.forEach((offset, entry) -> replacement.add(new Row(offset, entry)));
+            rows.addAll(from, replacement);
+        }
     }
 
     List<Item> items() {
@@ -111,7 +215,8 @@ final class TaskIndex {
         var section = new String[6];
         var parents = new ArrayDeque<Parent>();
         String group = "";
-        for (var entry : entries.values()) {
+        for (var row : rows) {
+            Entry entry = row.entry;
             if (entry.task() == null) {
                 flush(result, parents, Integer.MIN_VALUE);
                 section[entry.heading() - 1] = entry.title();
@@ -119,7 +224,7 @@ final class TaskIndex {
                 group = String.join(" › ", java.util.Arrays.stream(section).filter(java.util.Objects::nonNull).toList());
                 continue;
             }
-            Task task = entry.task();
+            Task task = row.task();
             flush(result, parents, task.indent());
             for (Parent parent : parents) {
                 parent.children++;

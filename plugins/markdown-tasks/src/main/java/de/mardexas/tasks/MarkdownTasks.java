@@ -1,6 +1,7 @@
 package de.mardexas.tasks;
 
 import de.richmarkdown.plugins.*;
+import java.time.LocalDate;
 import java.util.ArrayList;
 import java.util.ConcurrentModificationException;
 import java.util.HashMap;
@@ -123,18 +124,7 @@ public final class MarkdownTasks implements PluginV2 {
         CompletionStage<Void> widgets() {
             var header = document.header;
             widgetAnchor = caret;
-            var entries = document.index.entries;
-            var before = entries.headMap(caret, false).descendingMap().values().stream()
-                    .filter(entry -> entry.task() != null).limit(96).map(TaskIndex.Entry::task).toList();
-            var after = entries.tailMap(caret, true).values().stream()
-                    .filter(entry -> entry.task() != null).limit(256 - before.size()).map(TaskIndex.Entry::task).toList();
-            var visible = new ArrayList<TaskIndex.Task>(before.reversed());
-            visible.addAll(after);
-            if (after.isEmpty() && before.size() == 96) {
-                visible.clear();
-                visible.addAll(entries.headMap(caret, false).descendingMap().values().stream()
-                        .filter(entry -> entry.task() != null).limit(256).map(TaskIndex.Entry::task).toList().reversed());
-            }
+            var visible = document.index.around(caret);
             CompletionStage<Void> installed = done();
             if (host.capabilities().supports("editor.widgets")) {
                 var widgets = visible.stream().map(task -> new EditorWidgetContribution.Widget(
@@ -143,25 +133,31 @@ public final class MarkdownTasks implements PluginV2 {
                 installed = host.replaceWidgets(new EditorWidgetContribution(id, header.revision(), widgets));
             }
             if (!host.capabilities().supports("editor.overlays")) return installed;
-            var ranges = visible.stream().filter(task -> panel.strike && task.completed() && task.prefixEnd() < task.end())
-                    .map(task -> new EditorOverlays.Range(task.prefixEnd(), task.end(), 0, "", "",
-                            EditorOverlays.UnderlineStyle.NONE, true, 0.8, "")).toList();
+            var ranges = new ArrayList<EditorOverlays.Range>();
+            for (var task : visible) {
+                if (host.capabilities().supports("editor.widgets")) {
+                    ranges.add(new EditorOverlays.Range(task.marker() - 1, task.marker() + 2, 0, "", "",
+                            EditorOverlays.UnderlineStyle.NONE, false, 0, ""));
+                }
+                if (panel.strike && task.completed() && task.prefixEnd() < task.end()) {
+                    ranges.add(new EditorOverlays.Range(task.prefixEnd(), task.end(), 0, "", "",
+                            EditorOverlays.UnderlineStyle.NONE, true, 0.8, ""));
+                }
+            }
             return installed.thenCompose(ignored -> host.replaceOverlays(new EditorOverlays(id, header.revision(), "completed", false, ranges)));
         }
 
         TaskIndex.Task task(String key) {
             try {
-                var entry = document.index.entries.get(Integer.parseInt(key));
-                return entry == null ? null : entry.task();
+                return document.index.lookup(Integer.parseInt(key), true);
             } catch (NumberFormatException invalid) {
                 return null;
             }
         }
 
         TaskIndex.Task taskAt(int position) {
-            var entry = document.index.entries.floorEntry(position);
-            if (entry == null || entry.getValue().task() == null) return null;
-            var task = entry.getValue().task();
+            var task = document.index.lookup(position, false);
+            if (task == null) return null;
             return position < task.end() || position == document.header.totalLength() && position == task.end() ? task : null;
         }
 
@@ -171,6 +167,17 @@ public final class MarkdownTasks implements PluginV2 {
             if (control.startsWith("check")) {
                 var task = panel.actions.get(control.substring(5));
                 return currentPanel(() -> toggle(task, Boolean.parseBoolean(event.values().get(control))));
+            }
+            if (control.startsWith("due") || control.startsWith("clear")) {
+                boolean clear = control.startsWith("clear");
+                var task = panel.actions.get(control.substring(clear ? 5 : 3));
+                LocalDate date;
+                try {
+                    String value = event.values().get(control);
+                    if (!clear && (value == null || value.length() != 10)) return done();
+                    date = clear ? null : LocalDate.parse(value);
+                } catch (java.time.format.DateTimeParseException invalid) { return done(); }
+                return currentPanel(() -> setDeadline(task, date));
             }
             if (control.startsWith("jump")) {
                 var task = panel.actions.get(control.substring(4));
@@ -246,10 +253,29 @@ public final class MarkdownTasks implements PluginV2 {
 
         CompletionStage<Void> toggle(TaskIndex.Task task, boolean checked) {
             if (task == null || document.header.readOnly() || checked == task.completed()) return done();
+            return change(new TextEdit(task.marker(), task.marker() + 1, checked ? "x" : " "));
+        }
+
+        CompletionStage<Void> setDeadline(TaskIndex.Task task, LocalDate date) {
+            if (task == null || document.header.readOnly() || java.util.Objects.equals(date, task.deadline())
+                    || task.end() - task.start() > TaskDocument.MAX_LINE) return done();
+            return document.read(document.header, task.start(), task.end()).thenCompose(slice -> {
+                if (slice.start() != task.start() || slice.text().length() != task.end() - task.start()) return done();
+                var edit = TaskIndex.deadlineEdit(task, slice.text(), date);
+                if (task.end() - task.start() + edit.text().length() - (edit.end() - edit.start()) > TaskDocument.MAX_LINE) {
+                    panel.notice = "Zum Setzen eines Termins bitte die Aufgabenzeile kürzen.";
+                    return render(false);
+                }
+                return change(edit);
+            });
+        }
+
+        CompletionStage<Void> change(TextEdit edit) {
             long previous = document.header.revision();
-            return edit(List.of(new TextEdit(task.marker(), task.marker() + 1, checked ? "x" : " ")))
+            var delta = new DocumentEventV2.TextDelta(edit.start(), edit.end() - edit.start(), edit.text().length());
+            return edit(List.of(edit))
                     .thenCompose(revision -> document.update(id, new DocumentEventV2(id, revision,
-                            DocumentEventV2.Kind.CHANGED, List.of(new DocumentEventV2.TextDelta(task.marker(), 1, 1)),
+                            DocumentEventV2.Kind.CHANGED, List.of(delta),
                             caret, selectionStart, selectionEnd, previous)))
                     .thenCompose(changed -> changed ? render(true) : done());
         }

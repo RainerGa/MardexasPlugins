@@ -63,6 +63,19 @@ class MarkdownTasksTest {
         assertTrue(matches.getLast().task().completed());
     }
 
+    @Test void mixedLineEndingsAndInvalidDatePreserveTaskLocations() {
+        var matches = new ArrayList<ProjectTasks.Match>();
+        ProjectTasks.collect("file.md", "Intro\r\n\r\n \t1) [X] Done @1900-02-29 @2000-02-29\r~~~\n[ ] code\n~~~ \n"
+                + "<!-- [x] hidden -->\r[ ] Last @0000-01-01", matches);
+        assertEquals(List.of(3, 8), matches.stream().map(ProjectTasks.Match::line).toList());
+        assertEquals(7, matches.getFirst().task().start());
+        assertEquals(5, matches.getFirst().task().indent());
+        assertEquals(java.time.LocalDate.of(2000, 2, 29), matches.getFirst().task().deadline());
+        assertEquals(java.time.LocalDate.of(0, 1, 1), matches.getLast().task().deadline());
+        assertEquals("a b c", TaskIndex.label("a\u0001b\u200ec"));
+        assertEquals("🌍".repeat(160), TaskIndex.label("🌍".repeat(161)));
+    }
+
     @Test void checkboxEditsOneMarkerAndReadOnlyViewDisablesEditing() {
         var host = new Host("😀\n[ ] Aufgabe");
         try (var plugin = new MarkdownTasks()) {
@@ -72,9 +85,16 @@ class MarkdownTasksTest {
             int start = host.text.indexOf('[');
             assertNotNull(host.view);
             assertEquals(1, host.widgets.widgets().size());
+            var hidden = host.overlays.ranges().getFirst();
+            assertEquals("[ ]", host.text.substring(hidden.start(), hidden.end()));
+            assertEquals(0, hidden.opacity());
             await(plugin.onWidgetAction(new WidgetActionEvent("doc", host.revision, "t" + start, true)));
             assertEquals(List.of(new TextEdit(start + 1, start + 2, "x")), host.edit.changes());
             assertEquals("😀\n[x] Aufgabe", host.text);
+            assertTrue(host.overlays.ranges().getLast().strikethrough());
+            action(plugin, "strike", "false");
+            assertEquals(1, host.overlays.ranges().size());
+            assertEquals(0, host.overlays.ranges().getFirst().opacity());
             host.readOnly = true;
             await(plugin.onDocumentEventV2(new DocumentEventV2("doc", host.revision, DocumentEventV2.Kind.CHANGED,
                     List.of(), 0, 0, 0)));
@@ -110,6 +130,65 @@ class MarkdownTasksTest {
         }
     }
 
+    private static void action(MarkdownTasks plugin, String id, String value) {
+        await(plugin.onUiEvent(new UiEvent("doc", "tasks", id, "action", java.util.Map.of(id, value))));
+    }
+
+    private static UiNode find(UiNode node, String id) {
+        if (node.id().equals(id)) return node;
+        for (var child : node.children()) {
+            var match = find(child, id);
+            if (match != null) return match;
+        }
+        return null;
+    }
+
+    @Test void deadlineTracksFiltersAndEditsOnlyTheSelectedTask() {
+        String original = "😀\n- [ ] Plan 😀 #wichtig  \n[ ] Nächste";
+        var host = new Host(original);
+        try (var plugin = new MarkdownTasks()) {
+            await(plugin.activate(host, host.capabilities()));
+            await(plugin.onDocumentEventV2(new DocumentEventV2("doc", host.revision, DocumentEventV2.Kind.OPENED,
+                    List.of(), 0, 0, 0)));
+            String today = java.time.LocalDate.now().toString();
+            assertEquals(UiNode.Kind.DATE_PICKER, find(host.view.root(), "due3").kind());
+            action(plugin, "due3", "2026-02-31");
+            assertNull(host.edit);
+            action(plugin, "due3", today);
+            assertEquals(original.replace("#wichtig", "#wichtig @" + today), host.text);
+            action(plugin, "date", "Heute");
+            assertEquals(today, find(host.view.root(), "due3").value());
+            assertFalse(find(host.view.root(), "check3").label().contains(today));
+            String tomorrow = java.time.LocalDate.now().plusDays(1).toString();
+            action(plugin, "due3", tomorrow);
+            assertNull(find(host.view.root(), "due3"));
+            assertEquals(original.replace("#wichtig", "#wichtig @" + tomorrow), host.text);
+            action(plugin, "date", "Alle Termine");
+            action(plugin, "clear3", "");
+            assertEquals(original, host.text);
+            assertNull(find(host.view.root(), "clear3"));
+            host.revision++;
+            action(plugin, "due3", today);
+            assertEquals(original, host.text);
+            host.readOnly = true;
+            await(plugin.onDocumentEventV2(new DocumentEventV2("doc", host.revision, DocumentEventV2.Kind.CHANGED,
+                    List.of(), 0, 0, 0)));
+            assertFalse(find(host.view.root(), "due3").enabled());
+            action(plugin, "due3", today);
+            assertEquals(original, host.text);
+        }
+    }
+
+    @Test void removesOnlyFirstValidDateAndPreservesMarkerAndInvalidDates() {
+        for (String line : List.of("[ ] @2026-02-28 Test", "[ ] Test @2026-02-28",
+                "[ ] Test @2026-02-31 @2026-02-28")) {
+            var task = TaskIndex.task(line, 0, line.length(), 0);
+            var edit = TaskIndex.deadlineEdit(task, line, null);
+            assertEquals(line.contains("31") ? "[ ] Test @2026-02-31" : "[ ] Test",
+                    line.substring(0, edit.start()) + line.substring(edit.end()));
+        }
+    }
+
     private static TaskDocument index(Host host) {
         var document = new TaskDocument(host);
         await(document.update("doc", null));
@@ -126,12 +205,18 @@ class MarkdownTasksTest {
         Set<Integer> codeStarts = Set.of(), tableStarts = Set.of(), headingStarts = Set.of();
         UiView view;
         EditorWidgetContribution widgets;
+        EditorOverlays overlays;
         DocumentEdit edit;
+
+        @Override public CompletionStage<Void> replaceOverlays(EditorOverlays next) {
+            overlays = next;
+            return CompletableFuture.completedFuture(null);
+        }
 
         Host(String text) { this.text = text; }
 
         @Override public HostCapabilities capabilities() {
-            return new HostCapabilities(2, PluginApi.V2_REVISION, Set.of("ui.panels", "editor.widgets"), 1048576);
+            return new HostCapabilities(2, PluginApi.V2_REVISION, Set.of("ui.panels", "editor.widgets", "editor.overlays"), 1048576);
         }
 
         @Override public CompletionStage<DocumentSnapshot> readDocument(String id) { throw new AssertionError("Full snapshot requested"); }
@@ -186,5 +271,32 @@ class MarkdownTasksTest {
         }
 
         private DocumentSnapshot snapshot(String id) { return new DocumentSnapshot(id, revision, text, readOnly); }
+    }
+
+    @Test void indexKeepsOldViewsAndCursorWindowsAcrossSplices() {
+        var index = new TaskIndex();
+        var entries = new java.util.TreeMap<Integer, TaskIndex.Entry>();
+        for (int i = 0; i < 400; i++) {
+            int at = 16 * i;
+            entries.put(at, new TaskIndex.Entry(TaskIndex.task("[ ] task", at, at + 8, 0), 0, ""));
+        }
+        index.reset(entries);
+        var before = index.items();
+        index.update(9, 10, 15, new java.util.TreeMap<>());
+        assertEquals(16, before.get(1).task().start());
+        assertEquals(21, index.items().get(1).task().start());
+        assertEquals(22, index.lookup(21, true).marker());
+        assertNull(index.lookup(16, true));
+        assertEquals(21, index.lookup(26, false).start());
+        assertEquals(256, index.around(10_000).size());
+        assertEquals(16 * 144 + 5, index.around(10_000).getFirst().start());
+        assertEquals(256, index.around(16 * 200 + 5).size());
+        var changed = new java.util.TreeMap<Integer, TaskIndex.Entry>();
+        changed.put(21, new TaskIndex.Entry(null, 1, "Section"));
+        index.update(21, 37, 29, changed);
+        assertNull(index.lookup(21, false));
+        assertEquals("Section", index.items().get(1).section());
+        assertEquals(29, index.items().get(1).task().start());
+        assertEquals(399, index.items().size());
     }
 }

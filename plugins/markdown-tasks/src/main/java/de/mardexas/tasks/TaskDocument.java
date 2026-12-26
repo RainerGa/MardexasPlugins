@@ -14,7 +14,7 @@ final class TaskDocument {
     private static final int PAGE_SIZE = 256;
     private static final int MAX_SCAN_PAGES = 192;
     private static final int MAX_ENTRIES = 20_000;
-    private static final int MAX_LINE = 4096;
+    static final int MAX_LINE = 4096;
     private static final int MAX_DOCUMENT = 16 * 1024 * 1024;
     private final PluginContextV2 host;
     final TaskIndex index = new TaskIndex();

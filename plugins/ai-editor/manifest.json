@@ -1,0 +1,41 @@
+{
+  "id": "mardexas.ai-editor",
+  "version": "2.0.5",
+  "apiVersion": 2,
+  "minimumApiRevision": 10,
+  "publisher": "mardexas",
+  "entryPoint": "de.mardexas.ai.EditorAssistant",
+  "permissions": [
+    "commands",
+    "ui.panels",
+    "document.read",
+    "document.edit",
+    "document.structure",
+    "document.paragraphs",
+    "workspace.automation",
+    "workspace.automation.edit",
+    "workspace.tabs",
+    "host.commands.automation",
+    "net.http.async",
+    "document.format",
+    "document.links",
+    "document.tables",
+    "document.blocks",
+    "document.images",
+    "document.fields",
+    "document.layout",
+    "document.metadata",
+    "document.annotations",
+    "document.model.import"
+  ],
+  "networkConfiguration": {
+    "title": "LLM-Konfiguration",
+    "endpointExample": "http://127.0.0.1:1234/v1/chat/completions",
+    "parameterLabel": "Modellname (genaue Modell-ID des Anbieters)",
+    "parameterExample": "local-model"
+  },
+  "optionalPermissions": [
+    "settings",
+    "ui.dialogs"
+  ]
+}

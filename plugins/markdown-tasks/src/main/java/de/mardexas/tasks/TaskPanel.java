@@ -67,16 +67,30 @@ final class TaskPanel {
             String key = Integer.toString(task.start());
             if (!item.section().equals(previous) && !item.section().isBlank()) {
                 rows.add(leaf("section" + key, UiNode.Kind.BADGE, TaskIndex.label(item.section()), ""));
+            } else if (!rows.isEmpty()) {
+                rows.add(leaf("divider" + key, UiNode.Kind.SEPARATOR, "", ""));
             }
             previous = item.section();
             actions.put(key, task);
+            String title = item.title();
+            if (task.deadline() != null) {
+                title = title.replaceFirst("(?<!\\S)@" + task.deadline() + "(?=\\s|$) ?", "").strip();
+                if (title.isBlank()) title = "Leere Aufgabe";
+            }
             String label = (caret >= task.start() && caret < task.end() ? "› " : "")
-                    + (task.important() ? "★ " : "") + item.title() + suffix(task);
+                    + (task.important() ? "★ " : "") + title + suffix(task);
             rows.add(box("line" + key, UiNode.Kind.HBOX, List.of(
                     new UiNode("check" + key, UiNode.Kind.CHECK_BOX,
                             label, Boolean.toString(task.completed()),
                             !readOnly, true, false, 0, 0, List.of(), List.of(), List.of(), List.of()),
                     button("jump" + key, "Zur Stelle", true))));
+            var timing = new ArrayList<UiNode>();
+            boolean editable = !readOnly && task.end() - task.start() <= TaskDocument.MAX_LINE;
+            timing.add(new UiNode("due" + key, UiNode.Kind.DATE_PICKER, "Termin setzen",
+                    task.deadline() == null ? "" : task.deadline().toString(), editable, true, false,
+                    0, 0, List.of(), List.of(), List.of(), List.of()));
+            if (task.deadline() != null) timing.add(button("clear" + key, "Entfernen", editable));
+            rows.add(box("timing" + key, UiNode.Kind.HBOX, timing));
         }
         appendRows(children, rows, filtered.size(), start);
     }

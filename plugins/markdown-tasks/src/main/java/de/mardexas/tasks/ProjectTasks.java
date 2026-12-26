@@ -63,26 +63,40 @@ final class ProjectTasks {
         char fence = 0;
         int width = 0;
         boolean comment = false;
-        for (String line : (Iterable<String>) source.lines()::iterator) {
+        // Find line boundaries directly. Ordinary prose needs neither a substring
+        // nor a matcher. Keep the original logical offset convention for CRLF.
+        int cr = source.indexOf('\r');
+        for (int begin = 0; begin < source.length();) {
+            int limit = cr < 0 ? source.length() : cr;
+            int lf = source.indexOf('\n', begin, limit);
+            int end = lf < 0 ? limit : lf;
+            if (end == cr) cr = source.indexOf('\r', end + 1);
             lineNumber++;
-            String trimmed = line.stripLeading();
-            if (!trimmed.isEmpty()) {
-                char first = trimmed.charAt(0);
-                int run = 0;
-                if (first == '`' || first == '~') while (run < trimmed.length() && trimmed.charAt(run) == first) run++;
+            int first = begin;
+            while (first < end && Character.isWhitespace(source.charAt(first))) first++;
+            if (first < end) {
+                char marker = source.charAt(first);
+                int tail = first;
+                if (marker == '`' || marker == '~') {
+                    while (tail < end && source.charAt(tail) == marker) tail++;
+                }
+                int run = tail - first;
                 if (fence != 0) {
-                    if (first == fence && run >= width && trimmed.substring(run).isBlank()) fence = 0;
-                } else if (comment || trimmed.startsWith("<!--")) {
-                    comment = !trimmed.contains("-->");
+                    if (marker == fence && run >= width && source.substring(tail, end).isBlank()) fence = 0;
+                } else if (comment || marker == '<' && source.startsWith("<!--", first)) {
+                    comment = source.indexOf("-->", first, end) < 0;
                 } else if (run >= 3) {
-                    fence = first;
+                    fence = marker;
                     width = run;
-                } else if (results.size() < MAX_TASKS) {
-                    var task = TaskIndex.task(line, position, position + line.length(), 0);
+                } else if (results.size() < MAX_TASKS && (marker == '[' || marker == '-' || marker == '*'
+                        || marker == '+' || marker >= '0' && marker <= '9')) {
+                    var task = TaskIndex.task(source.substring(begin, end), position, position + end - begin, 0);
                     if (task != null) results.add(new Match(path, task, lineNumber));
                 }
             }
-            position += line.length() + 1;
+            position += end - begin + 1;
+            begin = end + 1;
+            if (begin < source.length() && source.charAt(end) == '\r' && source.charAt(begin) == '\n') begin++;
         }
     }
 
