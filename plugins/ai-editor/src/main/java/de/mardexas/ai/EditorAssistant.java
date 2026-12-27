@@ -65,7 +65,39 @@ public final class EditorAssistant implements PluginV2 {
 
     private final Map<String, Chat> chats = new HashMap<>();
     private final Map<String, AssistantLibrary.Conversation> sessionChats = new LinkedHashMap<>();
+    private static final Map<String, String> SCOPES = Map.of(
+            "scope.mark", MARK, "scope.document", DOCUMENT, "scope.selected", SELECTED, "scope.all", ALL);
+
+    private record Draft(String chatId, String input, String view, String name, String templateName,
+                         String templateText, String language, String scope, Map<String, Boolean> chosen, boolean interrupted) {}
+    private record Session(Map<String, AssistantLibrary.Conversation> conversations,
+                           Map<String, String> templates, Map<String, Draft> drafts) {}
+
+    private final Map<String, String> sessionTemplates = new LinkedHashMap<>();
+    private final Map<String, Draft> drafts = new HashMap<>();
+    private de.richmarkdown.plugins.PluginSessionData snapshot;
+    private boolean sessionEnabled;
     private PluginContextV2 host;
+
+    private CompletionStage<Void> restoreSession() {
+        if (!sessionEnabled || snapshot != null) return done();
+        return host.readSession("library").thenAccept(data -> {
+            if (!data.value().isEmpty()) {
+                var state = ModelProtocol.JSON.fromJson(data.value(), Session.class);
+                sessionChats.putAll(state.conversations());
+                sessionTemplates.putAll(state.templates());
+                drafts.putAll(state.drafts());
+            }
+            snapshot = data;
+        });
+    }
+
+    private Map<String, String> templates() {
+        var merged = new LinkedHashMap<>(library.templates());
+        merged.putAll(sessionTemplates);
+        return merged;
+    }
+
     private boolean storageAllowed;
     private boolean dialogsAllowed;
     private boolean libraryUnavailable;
@@ -74,6 +106,7 @@ public final class EditorAssistant implements PluginV2 {
 
     @Override public CompletionStage<Void> activate(PluginContextV2 context, HostCapabilities capabilities) {
         host = context;
+        sessionEnabled = capabilities != null && capabilities.revision() >= 11;
         storageAllowed = capabilities != null && capabilities.supports("settings");
         dialogsAllowed = capabilities != null && capabilities.supports("ui.dialogs");
         return done();
@@ -83,6 +116,10 @@ public final class EditorAssistant implements PluginV2 {
         var commands = new ArrayList<PluginContributions.Command>();
         commands.add(new PluginContributions.Command("chat", "KI-Editor öffnen",
                 Set.of(PluginContributions.Location.MENU, PluginContributions.Location.PALETTE)));
+        for (String id : List.of("scope.mark", "scope.document", "scope.selected", "scope.all")) {
+            commands.add(new PluginContributions.Command(id, SCOPES.get(id),
+                    Set.of(PluginContributions.Location.MENU, PluginContributions.Location.PALETTE)));
+        }
         // The broker compares contribution catalogs across JVM restarts, including command order.
         for (var entry : List.of(
                 Map.entry("improve", "Text verbessern"), Map.entry("proofread", "Rechtschreibung prüfen"),
@@ -95,15 +132,24 @@ public final class EditorAssistant implements PluginV2 {
     }
 
     @Override public CompletionStage<Void> execute(PluginCommand command) {
+        return restoreSession().thenCompose(_ -> open(command));
+    }
+
+    @Override public CompletionStage<Void> onShowView(String documentId) {
+        return execute(new PluginCommand("chat", documentId));
+    }
+
+    private CompletionStage<Void> open(PluginCommand command) {
         var chat = chats.computeIfAbsent(command.documentId(), Chat::new);
         return host.httpConfigurationDetails(command.documentId()).thenCompose(configuration -> {
             chat.setConfiguration(configuration);
             if (QUICK.containsKey(command.id()) && chat.task == null && chat.review == null && !chat.confirming && chat.pendingDeletion.isEmpty() && chat.testRequest.isEmpty()) {
-                chat.scope = "";
-                chat.chosen.clear();
+                chat.view = "chat";
+
             }
-            if (!chat.model.isEmpty() && chat.messages.isEmpty() && chat.task == null) chat.status = "Bereit.";
+            if (!chat.model.isEmpty() && chat.messages.isEmpty() && chat.task == null && chat.status.isBlank()) chat.status = "Bereit.";
             return chat.refreshDocuments().thenCompose(_ -> loadLibrary()).thenCompose(_ -> {
+                if (SCOPES.containsKey(command.id())) chat.selectScope(SCOPES.get(command.id()));
                 if (QUICK.containsKey(command.id()) && chat.task == null && chat.review == null && !chat.confirming && chat.pendingDeletion.isEmpty() && chat.testRequest.isEmpty())
                     chat.addQuick(command.id());
                 return chat.render();
@@ -126,15 +172,12 @@ public final class EditorAssistant implements PluginV2 {
         if (!VIEW.equals(event.viewId())) return done();
         var chat = chats.get(event.documentId());
         if (chat != null) return chat.action(event);
-        // After a runner restart, a previously displayed action can refer to expired approvals.
-        var restored = new Chat(event.documentId());
-        restored.input = event.values().getOrDefault("input", "");
-        restored.append("System", "Der Plugin-Prozess wurde erneuert. Gespeicherte Gespräche können im Verlauf geöffnet werden. "
-                + "Bitte prüfe den Arbeitsbereich und sende deinen Auftrag erneut.");
-        chats.put(event.documentId(), restored);
-        return host.httpConfigurationDetails(event.documentId()).thenCompose(configuration -> {
-            restored.setConfiguration(configuration);
-            return restored.refreshDocuments().thenCompose(_ -> loadLibrary()).thenCompose(_ -> restored.render());
+        // An event from a replaced runner must never replay a confirmation.
+        return restoreSession().thenCompose(_ -> {
+            var restored = chats.computeIfAbsent(event.documentId(), Chat::new);
+            restored.input = event.values().getOrDefault("input", restored.input);
+            restored.status = "Der Plugin-Prozess wurde erneuert. Bitte prüfen Sie den Auftrag und lösen Sie die Aktion erneut aus.";
+            return open(new PluginCommand("chat", event.documentId()));
         });
     }
 
@@ -146,6 +189,9 @@ public final class EditorAssistant implements PluginV2 {
     @Override public void close() {
         chats.clear();
         sessionChats.clear();
+        sessionTemplates.clear();
+        drafts.clear();
+        snapshot = null;
         host = null;
     }
 
@@ -165,6 +211,7 @@ public final class EditorAssistant implements PluginV2 {
         String confirmedInstruction = "";
         String deletionTarget = "";
         int templatePage;
+        int quickPage;
         int chatPage;
         String templateName = "";
         String translationLanguage = "Deutsch";
@@ -174,11 +221,15 @@ public final class EditorAssistant implements PluginV2 {
         String selectedChat = "";
         String selectedTemplate = "";
         String libraryFilter = "";
-        boolean showLibrary;
+        String view = "chat";
+        String templateText = "";
+        String templateFilter = "";
+        boolean localTemplate;
         List<WorkspaceAutomation.OpenDocument> documents = List.of();
         String scope = "";
         Map<String, Boolean> chosen = new LinkedHashMap<>();
         int documentPage;
+        boolean focusInput;
         boolean direct;
         boolean confirming;
         AssistantTask review;
@@ -196,7 +247,46 @@ public final class EditorAssistant implements PluginV2 {
         List<AssistantTask.Location> locations = List.of();
         AssistantTask task;
 
-        Chat(String origin) { this.origin = origin; }
+        Chat(String origin) {
+            this.origin = origin;
+            var draft = drafts.get(origin);
+            if (draft == null) return;
+            chatId = draft.chatId();
+            input = draft.input();
+            view = draft.view();
+            conversationName = draft.name();
+            templateName = draft.templateName();
+            templateText = draft.templateText();
+            translationLanguage = draft.language();
+            if (draft.scope() != null) scope = draft.scope();
+            if (draft.chosen() != null) chosen.putAll(draft.chosen());
+            var conversation = sessionChats.get(chatId);
+            if (conversation != null) messages.addAll(conversation.messages());
+            if (draft.interrupted()) {
+                status = "Der Plugin-Prozess wurde erneuert. Bitte prüfen Sie den Auftrag und starten Sie ihn erneut.";
+                append("System", "Auftrag durch Prozesserneuerung unterbrochen.");
+            }
+        }
+
+        CompletionStage<Void> checkpoint() {
+            if (snapshot == null) return done();
+            rememberSession();
+            drafts.put(origin, new Draft(chatId, input, view, conversationName, templateName, templateText,
+                    translationLanguage, scope, Map.copyOf(chosen), task != null || review != null || confirming || !testRequest.isEmpty()));
+            var value = ModelProtocol.JSON.toJson(new Session(sessionChats, sessionTemplates, drafts));
+            if (value.equals(snapshot.value())) return done();
+            // The session text is itself a JSON string inside the broker envelope.
+            if (value.length() > 2_000_000 || ModelProtocol.JSON.toJson(value)
+                    .getBytes(java.nio.charset.StandardCharsets.UTF_8).length > 3_900_000) {
+                status = "Sitzungsspeicher voll. Bitte löschen Sie ältere Einträge. Neue Änderungen sind nur bis zur Prozesserneuerung verfügbar.";
+                return done();
+            }
+            return host.writeSession(new de.richmarkdown.plugins.PluginSessionData("library", snapshot.revision(), value))
+                    .thenAccept(data -> snapshot = data).exceptionally(_ -> {
+                        status = "Sitzungsspeicher nicht verfügbar. Änderungen sind nur bis zur Prozesserneuerung verfügbar.";
+                        return null;
+                    });
+        }
 
         void setConfiguration(PluginExternalServices.HttpConfiguration configuration) {
             if (!generation.equals(configuration.generation())) {
@@ -212,7 +302,34 @@ public final class EditorAssistant implements PluginV2 {
                     new PluginExternalServices.AsyncHttpRequest(origin, request, payload), expectedGeneration));
         }
 
+        void selectScope(String requested) {
+            if (task != null || review != null || confirming || !pendingDeletion.isEmpty() || !testRequest.isEmpty()) {
+                status = "Bitte zuerst den laufenden Vorgang abschließen.";
+                return;
+            }
+            view = "chat";
+            var active = activeDocument();
+            if (MARK.equals(requested) && (active == null || active.selectionStart() < 0
+                    || active.selectionStart() == active.selectionEnd())) {
+                status = "Bitte zuerst Text im Dokument markieren. Der Arbeitsbereich bleibt erhalten.";
+                return;
+            }
+            scope = requested;
+            status = requested;
+            focusInput = true;
+        }
+
+        void useTemplate(String template) {
+            if (template == null) return;
+            focusInput = true;
+            view = "chat";
+            String next = input.isBlank() ? template : input + "\n" + template;
+            if (next.length() <= MAX_INSTRUCTION_LENGTH) input = next;
+            else status = "Der Auftrag wäre zu lang. Kürzen Sie den Entwurf oder die Vorlage.";
+        }
+
         void addQuick(String id) {
+            focusInput = true;
             String prompt = "translate".equals(id) ? translationPrompt(translationLanguage) : QUICK.get(id);
             String next = input.isBlank() ? prompt : input + "\n\n" + prompt;
             if (next.length() <= MAX_INSTRUCTION_LENGTH) input = next;
@@ -223,6 +340,11 @@ public final class EditorAssistant implements PluginV2 {
             return host.automateWorkspace(new WorkspaceAutomation.Request(origin, WorkspaceAutomation.Operation.LIST,
                     null, 0, 0, List.of(), List.of(), "")).thenAccept(result -> {
                 documents = result.documents();
+                // Workspace references identify open tabs independently of the plugin's document IDs.
+                // Keep their saved conversations, but release closed tabs' live chat state.
+                var openTabs = documents.stream().map(document -> document.reference().id()).toList();
+                chats.values().removeIf(chat -> chat != this && chat.activeDocument() != null
+                        && !openTabs.contains(chat.activeDocument().reference().id()));
                 documentPage = Math.min(documentPage, Math.max(0, (documents.size() - 1) / 16));
                 chosen.keySet().retainAll(documents.stream().map(document -> document.reference().id()).toList());
                 for (var document : documents) {
@@ -255,6 +377,8 @@ public final class EditorAssistant implements PluginV2 {
             selectedChat = event.values().getOrDefault("chooseChat", selectedChat);
             selectedTemplate = event.values().getOrDefault("chooseTemplate", selectedTemplate);
             libraryFilter = event.values().getOrDefault("libraryFilter", libraryFilter);
+            templateText = event.values().getOrDefault("templateText", templateText);
+            templateFilter = event.values().getOrDefault("templateFilter", templateFilter);
             templateName = event.values().getOrDefault("templateName", templateName);
             conversationName = event.values().getOrDefault("conversationName", conversationName);
             String language = event.values().getOrDefault("translationLanguage", translationLanguage);
@@ -273,6 +397,13 @@ public final class EditorAssistant implements PluginV2 {
                         else chosen.put(document.reference().id(), "Bearbeiten".equals(role));
                     }
                 }
+            }
+            if (control.startsWith("quickTemplate.") && "chat".equals(view)
+                    && task == null && review == null && !confirming && pendingDeletion.isEmpty() && testRequest.isEmpty()) {
+                templates().forEach((name, text) -> {
+                    if (templateId(name).equals(control)) useTemplate(text);
+                });
+                return render();
             }
             if (QUICK.containsKey(control) && task == null && review == null && !confirming && pendingDeletion.isEmpty() && testRequest.isEmpty()) {
                 addQuick(control);
@@ -301,28 +432,44 @@ public final class EditorAssistant implements PluginV2 {
                 } catch (RuntimeException invalid) { return done(); }
             }
             return switch (control) {
-                case "library" -> {
-                    showLibrary = !showLibrary;
-                    yield showLibrary ? loadLibrary().thenCompose(_ -> render()) : render();
+                case "chat", "conversations", "templates" -> {
+                    view = control;
+                    focusInput = "chat".equals(view);
+                    if ("templates".equals(view) && templateText.isBlank()) templateText = input;
+                    yield "chat".equals(view) ? refreshDocuments().thenCompose(_ -> render())
+                            : loadLibrary().thenCompose(_ -> render());
                 }
-                case "libraryFilter" -> { chatPage = 0; templatePage = 0; yield render(); }
+                case "libraryFilter" -> { chatPage = 0; yield render(); }
+                case "templateFilter" -> { templatePage = 0; yield render(); }
+                case "chooseTemplate", "chooseChat" -> render();
+                case "saveSessionChat" -> { rememberSession(); status = "Gespräch für dieses Fenster gespeichert."; yield render(); }
+                case "saveLocalTemplate" -> saveTemplate(true);
+                case "editTemplate" -> {
+                    templateText = templates().getOrDefault(selectedTemplate, "");
+                    templateName = selectedTemplate;
+                    yield render();
+                }
                 case "chatPrevious" -> { chatPage = Math.max(0, chatPage - 1); yield render(); }
                 case "chatNext" -> { chatPage++; yield render(); }
+                case "quickPrevious" -> { quickPage = Math.max(0, quickPage - 1); yield render(); }
+                case "quickNext" -> { quickPage++; yield render(); }
                 case "templatePrevious" -> { templatePage = Math.max(0, templatePage - 1); yield render(); }
                 case "templateNext" -> { templatePage++; yield render(); }
                 case "previousPage" -> { documentPage = Math.max(0, documentPage - 1); yield render(); }
                 case "nextPage" -> { documentPage = Math.min(documentPage + 1, Math.max(0, (documents.size() - 1) / 16)); yield render(); }
                 case "openChat" -> openConversation();
                 case "saveChat" -> saveConversation();
-                case "removeChat" -> confirmDeletion("chat", chosenChatId());
-                case "saveTemplate" -> saveTemplate();
+                case "removeChat" -> {
+                    String target = chosenChatId();
+                    yield recover(refreshDocuments().thenCompose(_ -> confirmDeletion("chat", target)));
+                }
+                case "saveTemplate" -> saveTemplate(false);
                 case "translateSelected" -> {
                     if (task == null && review == null && !confirming && pendingDeletion.isEmpty() && testRequest.isEmpty() && !translationLanguage.isBlank()) addQuick("translate");
                     yield render();
                 }
                 case "useTemplate" -> {
-                    var template = library.templates().get(selectedTemplate);
-                    if (template != null) input = input.isBlank() ? template : input + "\n" + template;
+                    useTemplate(templates().get(selectedTemplate));
                     yield render();
                 }
                 case "removeTemplate" -> confirmDeletion("template", selectedTemplate);
@@ -338,6 +485,11 @@ public final class EditorAssistant implements PluginV2 {
                 case "send" -> {
                     if (!testRequest.isEmpty() || task != null || review != null || input.isBlank() || model.isBlank()) yield done();
                     yield recover(refreshDocuments().thenCompose(_ -> {
+                        if (MARK.equals(scope) && (activeDocument() == null || activeDocument().selectionStart() < 0
+                                || activeDocument().selectionStart() == activeDocument().selectionEnd())) {
+                            status = "Bitte zuerst Text im Dokument markieren.";
+                            return render();
+                        }
                         if (input.length() > MAX_INSTRUCTION_LENGTH || access().isEmpty()) {
                             status = input.length() > MAX_INSTRUCTION_LENGTH ? "Auftrag zu lang. Bitte auf 8000 Zeichen begrenzen." : "Bitte einen gültigen Arbeitsbereich auswählen.";
                             return render();
@@ -399,6 +551,8 @@ public final class EditorAssistant implements PluginV2 {
                 case "clear" -> {
                     if (task != null || review != null) yield done();
                     rememberSession();
+                    view = "chat";
+                    focusInput = true;
                     chatId = UUID.randomUUID().toString();
                     conversationName = "";
                     transaction = "";
@@ -411,7 +565,7 @@ public final class EditorAssistant implements PluginV2 {
                     status = "Neuer Chat.";
                     yield render();
                 }
-                default -> done();
+                default -> checkpoint();
             };
         }
 
@@ -436,7 +590,6 @@ public final class EditorAssistant implements PluginV2 {
         void rememberSession() {
             if (messages.isEmpty()) return;
             sessionChats.put(chatId, new AssistantLibrary.Conversation(chatTitle(), messages));
-            while (sessionChats.size() > 32) sessionChats.remove(sessionChats.keySet().iterator().next());
         }
 
         Map<String, AssistantLibrary.Conversation> allChats() {
@@ -454,7 +607,7 @@ public final class EditorAssistant implements PluginV2 {
             chats.forEach((id, conversation) -> {
                 String label = conversation.title() + " · " + bounded(id, 8);
                 if (counts.get(label) > 1) label = conversation.title() + " · " + id;
-                choices.put(label, id);
+                choices.put(label + (library.conversations().containsKey(id) ? " · Lokal" : " · Sitzung"), id);
             });
             return choices;
         }
@@ -481,7 +634,7 @@ public final class EditorAssistant implements PluginV2 {
             lastInstruction = "";
             retryAvailable = false;
             locations = List.of();
-            showLibrary = false;
+            view = "chat";
             scope = "";
             chosen.clear();
             status = "Arbeitsbereich erneut auswählen.";
@@ -496,6 +649,7 @@ public final class EditorAssistant implements PluginV2 {
 
         void removeSessionConversation(String id) {
             sessionChats.remove(id);
+            drafts.values().removeIf(draft -> draft.chatId().equals(id));
             for (var other : chats.values()) {
                 if (other != this && other.chatId.equals(id)) other.chatId = UUID.randomUUID().toString();
             }
@@ -513,12 +667,16 @@ public final class EditorAssistant implements PluginV2 {
 
         CompletionStage<Void> confirmDeletion(String type, String target) {
             if (target.isBlank()) return done();
+            if ("chat".equals(type) && chats.values().stream().anyMatch(chat -> chat != this && chat.chatId.equals(target))) {
+                status = "Dieses Gespräch ist in einem anderen Dokument geöffnet.";
+                return render();
+            }
             pendingDeletion = type;
             deletionTarget = target;
-            pendingTemplateOriginal = library.templates().get(target);
+            pendingTemplateOriginal = templates().get(target);
             pendingConversationOriginal = library.conversations().get(target);
             if (!dialogsAllowed) return render();
-            String title = "overwriteTemplate".equals(type) ? "Vorlage überschreiben?" : "Eintrag wirklich löschen?";
+            String title = deletionQuestion();
             String name = "chat".equals(type) && allChats().containsKey(target) ? allChats().get(target).title() : target;
             var content = UiNode.leaf("question", UiNode.Kind.LABEL, title + "\n" + bounded(name, 160), "");
             return recover(host.showDialog(new de.richmarkdown.plugins.DialogSpec(origin, "confirmLibrary", title,
@@ -528,6 +686,13 @@ public final class EditorAssistant implements PluginV2 {
                         clearDeletion();
                         return render();
                     }));
+        }
+
+        String deletionQuestion() {
+            if ("overwriteTemplate".equals(pendingDeletion)) return "Vorlage überschreiben? Der bisherige Text geht verloren.";
+            boolean local = "chat".equals(pendingDeletion) ? pendingConversationOriginal != null
+                    : library.templates().containsKey(deletionTarget);
+            return local ? "Eintrag aus der Sitzung und dem lokalen Speicher löschen?" : "Eintrag aus dieser Sitzung löschen?";
         }
 
         void clearDeletion() {
@@ -559,35 +724,61 @@ public final class EditorAssistant implements PluginV2 {
                 return render();
             }
             if ("template".equals(type) || "overwriteTemplate".equals(type)) {
+                if (!java.util.Objects.equals(templates().get(target), expectedTemplate)) {
+                    status = "Vorlage wurde zwischenzeitlich geändert.";
+                    return render();
+                }
+                if (!library.templates().containsKey(target) && (!localTemplate || "template".equals(type))) {
+                    if ("template".equals(type)) sessionTemplates.remove(target);
+                    else sessionTemplates.put(target, replacement);
+                    return render();
+                }
                 return updateLibrary(data -> {
-                    checkTemplate(data, target, expectedTemplate);
+                    checkTemplate(data, target, sessionTemplates.containsKey(target) ? null : expectedTemplate);
                     if ("template".equals(type)) data.templates().remove(target);
                     else data.templates().put(target, replacement);
-                });
+                }, () -> sessionTemplates.remove(target));
             }
             return render();
         }
 
-        CompletionStage<Void> saveTemplate() {
-            if (!storageAllowed || libraryUnavailable || input.isBlank()) return done();
-            String template = input.strip();
+        CompletionStage<Void> saveTemplate(boolean local) {
+            if (local && (!storageAllowed || libraryUnavailable)) return done();
+            if (templateText.isBlank()) {
+                status = "Bitte geben Sie einen Auftrag ein.";
+                return render();
+            }
+            String template = templateText.strip();
+            if (template.length() > MAX_INSTRUCTION_LENGTH) {
+                status = "Vorlage zu lang. Bitte auf 8000 Zeichen begrenzen.";
+                return render();
+            }
             String name = templateName.isBlank() ? bounded(template.replaceAll("\\s+", " "), 65) : bounded(templateName.strip(), 100);
-            if (library.templates().containsKey(name) && !library.templates().get(name).equals(template))
-                { pendingTemplate = template; return confirmDeletion("overwriteTemplate", name); }
+            String existing = templates().get(name);
+            localTemplate = local;
+            if (existing != null && !existing.equals(template)) {
+                if (!local && library.templates().containsKey(name)) {
+                    status = "Name bereits lokal gespeichert. Wählen Sie einen anderen Namen oder speichern Sie lokal.";
+                    return render();
+                }
+                pendingTemplate = template;
+                return confirmDeletion("overwriteTemplate", name);
+            }
+            selectedTemplate = name;
+            if (!local) {
+                if (!library.templates().containsKey(name)) sessionTemplates.put(name, template);
+                return render();
+            }
             String expected = library.templates().get(name);
             return updateLibrary(data -> {
                 checkTemplate(data, name, expected);
                 data.templates().put(name, template);
-            });
+            }, () -> sessionTemplates.remove(name));
         }
 
         void checkTemplate(AssistantLibrary.Data data, String name, String expected) {
             if (!java.util.Objects.equals(data.templates().get(name), expected))
                 throw new IllegalStateException("Vorlage wurde zwischenzeitlich geändert. Bitte Verlauf erneut öffnen.");
-        }
-
-        CompletionStage<Void> updateLibrary(java.util.function.Consumer<AssistantLibrary.Data> change) {
-            return updateLibrary(change, () -> {});
         }
 
         CompletionStage<Void> updateLibrary(java.util.function.Consumer<AssistantLibrary.Data> change, Runnable committed) {
@@ -741,7 +932,10 @@ public final class EditorAssistant implements PluginV2 {
                 return recover(operation.thenCompose(outcome -> {
                     if (outcome.finished()) {
                         append("KI", outcome.message());
-                        if (current.hasProposal()) review = current;
+                        if (current.hasProposal()) {
+                            review = current;
+                            append("System", "Änderungsvorschlag verfügbar.");
+                        } else if (!outcome.transaction().isEmpty()) append("System", "Änderungen übernommen.");
                         previousContext = current.hasProposal() ? "" : "Letzter Auftrag: " + bounded(lastInstruction, 900)
                                 + "\nLetzte Antwort: " + bounded(outcome.message(), 1000);
                         if (!outcome.transaction().isEmpty()) transaction = outcome.transaction();
@@ -782,6 +976,7 @@ public final class EditorAssistant implements PluginV2 {
                         .handle((_, _) -> null).thenCompose(_ -> render());
             }
             task = null;
+            append("System", "Auftrag abgebrochen.");
             status = "Auftrag abgebrochen. " + stats(current);
             if (input.isBlank()) input = lastInstruction;
             if (current.pendingRequest.isEmpty()) return render();
@@ -797,6 +992,7 @@ public final class EditorAssistant implements PluginV2 {
                         previousContext = "";
                         locations = List.of();
                         status = "Gemeinsame Änderung rückgängig gemacht.";
+                        append("System", status);
                         return render();
                     }));
         }
@@ -871,6 +1067,10 @@ public final class EditorAssistant implements PluginV2 {
         }
 
         CompletionStage<Void> render() {
+            return checkpoint().thenCompose(_ -> publish());
+        }
+
+        CompletionStage<Void> publish() {
             var children = new ArrayList<UiNode>();
             boolean idle = task == null && review == null && !confirming && testRequest.isEmpty() && pendingDeletion.isEmpty();
             boolean connected = !model.isEmpty();
@@ -879,60 +1079,72 @@ public final class EditorAssistant implements PluginV2 {
             header.add(new UiNode("configure", UiNode.Kind.NETWORK_BUTTON, connected ? "Modelleinstellungen" : "Modell verbinden",
                     "", idle, true, false, 0, 100, connected ? List.of() : List.of("primary"),
                     List.of(), List.of(), List.of()));
-            if (connected) {
-                header.add(new UiNode("translationTarget", UiNode.Kind.GRID, "", "", idle, true, false, 0, 100,
-                        List.of(), List.of(), List.of(), List.of(
-                                UiNode.leaf("translationLabel", UiNode.Kind.LABEL, "Zielsprache", ""),
-                                combo("translationLanguage", "Zielsprache", List.of("Deutsch", "Englisch", "Französisch", "Spanisch", "Italienisch"), translationLanguage))));
-            }
-            children.add(group("header", UiNode.Kind.FLOW, "", header));
-            if (connected || !allChats().isEmpty() || !library.templates().isEmpty()) {
-                var tools = new ArrayList<UiNode>();
-                tools.add(button("clear", "Neuer Chat", idle));
-                tools.add(button("library", "Verlauf und Vorlagen", idle));
-                if (connected) tools.add(button("test", "Verbindung testen", idle));
-                children.add(group("chatTools", UiNode.Kind.FLOW, "", tools));
-            }
+            children.add(group("navigation", UiNode.Kind.FLOW, "", List.of(
+                    button("chat", "Chat", idle && !"chat".equals(view)),
+                    button("conversations", "Gespräche", idle && !"conversations".equals(view)),
+                    button("templates", "Vorlagen", idle && !"templates".equals(view)))));
             var conversation = new ArrayList<UiNode>();
-            if (showLibrary && idle) {
+            if (!"chat".equals(view) && idle) {
+                conversation.add(UiNode.leaf("storageInfo", UiNode.Kind.LABEL, storageAllowed
+                        ? "Für dieses Fenster speichern oder lokal für spätere Sitzungen ablegen."
+                        : "Einträge bleiben bis zum Schließen des Fensters oder Deaktivieren des Plugins erhalten.", ""));
                 if (libraryUnavailable) conversation.add(UiNode.leaf("storageError", UiNode.Kind.LABEL,
-                        "Lokaler Speicher konnte nicht geladen werden. Bitte Berechtigungen prüfen.", ""));
-                else if (!storageAllowed) conversation.add(UiNode.leaf("storageInfo", UiNode.Kind.LABEL,
-                        "Gespräche bleiben in dieser Sitzung. Lokales Speichern benötigt die optionale Speicherfreigabe.", ""));
-                conversation.add(UiNode.leaf("libraryTitle", UiNode.Kind.LABEL, "Gespräche", ""));
-                if (storageAllowed && !libraryUnavailable) conversation.add(UiNode.leaf("sessionLifetime", UiNode.Kind.LABEL,
-                        "Ungespeicherte Gespräche verfallen bei Erneuerung des Plugin-Prozesses.", ""));
-                conversation.add(UiNode.leaf("libraryFilter", UiNode.Kind.TEXT_FIELD, "Gespräche suchen", libraryFilter));
-                var names = chatChoices().keySet().stream()
-                        .filter(name -> name.toLowerCase(java.util.Locale.ROOT).contains(libraryFilter.toLowerCase(java.util.Locale.ROOT)))
-                        .toList();
-                chatPage = Math.min(chatPage, Math.max(0, (names.size() - 1) / 40));
-                int totalChats = names.size();
-                names = names.subList(chatPage * 40, Math.min(totalChats, (chatPage + 1) * 40));
-                if (!names.contains(selectedChat)) selectedChat = names.isEmpty() ? "" : names.getFirst();
-                conversation.add(combo("chooseChat", "Gespräch", names, selectedChat));
-                if (totalChats > 40) conversation.add(group("chatPages", UiNode.Kind.FLOW, "", List.of(
-                        button("chatPrevious", "Zurück", chatPage > 0), button("chatNext", "Weiter", (chatPage + 1) * 40 < totalChats))));
-                conversation.add(UiNode.leaf("conversationName", UiNode.Kind.TEXT_FIELD, "Name des aktuellen Gesprächs", conversationName));
-                conversation.add(group("chatActions", UiNode.Kind.FLOW, "", List.of(
-                        button("openChat", "Öffnen", !names.isEmpty()), button("removeChat", "Löschen", !names.isEmpty()),
-                        button("saveChat", "Aktuellen Chat lokal speichern", storageAllowed && !libraryUnavailable && !messages.isEmpty()))));
-                var templates = library.templates().keySet().stream()
-                        .filter(name -> name.toLowerCase(java.util.Locale.ROOT).contains(libraryFilter.toLowerCase(java.util.Locale.ROOT))).toList();
-                templatePage = Math.min(templatePage, Math.max(0, (templates.size() - 1) / 40));
-                int totalTemplates = templates.size();
-                templates = templates.subList(templatePage * 40, Math.min(totalTemplates, (templatePage + 1) * 40));
-                conversation.add(UiNode.leaf("templatesTitle", UiNode.Kind.LABEL, "Auftragsvorlagen", ""));
-                if (!templates.contains(selectedTemplate)) selectedTemplate = templates.isEmpty() ? "" : templates.getFirst();
-                conversation.add(combo("chooseTemplate", "Vorlage", templates, selectedTemplate));
-                if (totalTemplates > 40) conversation.add(group("templatePages", UiNode.Kind.FLOW, "", List.of(
-                        button("templatePrevious", "Zurück", templatePage > 0), button("templateNext", "Weiter", (templatePage + 1) * 40 < totalTemplates))));
-                conversation.add(UiNode.leaf("templateName", UiNode.Kind.TEXT_FIELD, "Vorlagenname", templateName));
-                conversation.add(group("templateActions", UiNode.Kind.FLOW, "", List.of(
-                        button("useTemplate", "Verwenden", !templates.isEmpty()),
-                        button("removeTemplate", "Löschen", storageAllowed && !libraryUnavailable && !templates.isEmpty()),
-                        button("saveTemplate", "Eingabe als Vorlage speichern", storageAllowed && !libraryUnavailable))));
+                        "Lokaler Speicher konnte nicht geladen werden.", ""));
+                if ("conversations".equals(view)) {
+                    conversation.add(UiNode.leaf("libraryFilter", UiNode.Kind.TEXT_FIELD, "Gespräche suchen", libraryFilter));
+                    var names = chatChoices().keySet().stream()
+                            .filter(name -> name.toLowerCase(java.util.Locale.ROOT).contains(libraryFilter.toLowerCase(java.util.Locale.ROOT)))
+                            .toList();
+                    chatPage = Math.min(chatPage, Math.max(0, (names.size() - 1) / 40));
+                    int totalChats = names.size();
+                    names = names.subList(chatPage * 40, Math.min(totalChats, (chatPage + 1) * 40));
+                    if (!names.contains(selectedChat)) selectedChat = names.isEmpty() ? "" : names.getFirst();
+                    if (names.isEmpty()) conversation.add(UiNode.leaf("emptyChats", UiNode.Kind.LABEL,
+                            libraryFilter.isBlank() ? "Noch keine Gespräche. Beginnen Sie einen Chat." : "Keine Treffer.", ""));
+                    else conversation.add(combo("chooseChat", "Gespräch", names, selectedChat));
+                    if (totalChats > 40) conversation.add(group("chatPages", UiNode.Kind.FLOW, "", List.of(
+                            button("chatPrevious", "Zurück", chatPage > 0), button("chatNext", "Weiter", (chatPage + 1) * 40 < totalChats))));
+                    conversation.add(UiNode.leaf("conversationName", UiNode.Kind.TEXT_FIELD, "Name des aktuellen Gesprächs", conversationName));
+                    var actions = new ArrayList<UiNode>();
+                    actions.add(button("openChat", "Öffnen", !names.isEmpty()));
+                    actions.add(button("removeChat", "Löschen", !names.isEmpty()));
+                    actions.add(button("saveSessionChat", "Für dieses Fenster speichern", !messages.isEmpty()));
+                    if (storageAllowed) actions.add(button("saveChat", "Lokal speichern", !libraryUnavailable && !messages.isEmpty()));
+                    conversation.add(group("chatActions", UiNode.Kind.FLOW, "", actions));
+                } else {
+                    conversation.add(UiNode.leaf("templateFilter", UiNode.Kind.TEXT_FIELD, "Vorlagen suchen", templateFilter));
+                    var templates = templates().keySet().stream()
+                            .filter(name -> name.toLowerCase(java.util.Locale.ROOT).contains(templateFilter.toLowerCase(java.util.Locale.ROOT))).toList();
+                    templatePage = Math.min(templatePage, Math.max(0, (templates.size() - 1) / 40));
+                    int totalTemplates = templates.size();
+                    templates = templates.subList(templatePage * 40, Math.min(totalTemplates, (templatePage + 1) * 40));
+                    conversation.add(UiNode.leaf("templatesTitle", UiNode.Kind.LABEL, "Auftragsvorlagen", ""));
+                    if (!templates.contains(selectedTemplate)) selectedTemplate = templates.isEmpty() ? "" : templates.getFirst();
+                    if (templates.isEmpty()) conversation.add(UiNode.leaf("emptyTemplates", UiNode.Kind.LABEL,
+                            templateFilter.isBlank() ? "Noch keine Vorlagen. Geben Sie unten einen Auftrag ein." : "Keine Treffer.", ""));
+                    else conversation.add(combo("chooseTemplate", "Vorlage", templates, selectedTemplate));
+                    if (totalTemplates > 40) conversation.add(group("templatePages", UiNode.Kind.FLOW, "", List.of(
+                            button("templatePrevious", "Zurück", templatePage > 0), button("templateNext", "Weiter", (templatePage + 1) * 40 < totalTemplates))));
+                    conversation.add(UiNode.leaf("templateName", UiNode.Kind.TEXT_FIELD, "Vorlagenname", templateName));
+                    var actions = new ArrayList<UiNode>();
+                    actions.add(button("useTemplate", "Verwenden", !templates.isEmpty()));
+                    actions.add(button("editTemplate", "Bearbeiten", !templates.isEmpty()));
+                    actions.add(button("removeTemplate", "Löschen", !templates.isEmpty()));
+                    conversation.add(group("templateActions", UiNode.Kind.FLOW, "", actions));
+                    conversation.add(UiNode.leaf("templateText", UiNode.Kind.TEXT_AREA, "Auftrag", templateText));
+                    var save = new ArrayList<UiNode>();
+                    save.add(button("saveTemplate", "Für dieses Fenster speichern", true));
+                    if (storageAllowed) save.add(button("saveLocalTemplate", "Lokal speichern", !libraryUnavailable));
+                    conversation.add(group("templateSave", UiNode.Kind.FLOW, "", save));
+                }
+                children.add(group(view + "Scroll", UiNode.Kind.SCROLL, "",
+                        List.of(group("entries", UiNode.Kind.VBOX, "", conversation))));
+                if (!status.isBlank()) children.add(UiNode.leaf("status", UiNode.Kind.LABEL, bounded(status, 1024), ""));
+                return publishRoot(children);
             }
+            header.add(button("clear", "Neuer Chat", idle));
+            if (connected) header.add(button("test", "Verbindung testen", idle));
+            children.add(group("header", UiNode.Kind.FLOW, "", header));
             if (model.isEmpty()) {
                 conversation.add(message("welcome", "Willkommen im KI-Editor",
                         "Verbinden Sie ein lokales oder externes Modell für die Bearbeitung Ihrer Dokumente.\n\n"
@@ -940,23 +1152,37 @@ public final class EditorAssistant implements PluginV2 {
                         + "2. Die Verbindung prüfen.\n"
                         + "3. Arbeitsbereich wählen und einen Auftrag eingeben.\n\n"
                         + "Änderungsvorschläge können Sie vor der Übernahme prüfen.", "markdown"));
-            } else {
-                if (messages.isEmpty()) conversation.add(UiNode.leaf("welcome", UiNode.Kind.HEADING,
-                        "Wie kann ich Ihnen helfen?", "Wählen Sie eine Schnellaktion oder formulieren Sie einen eigenen Auftrag."));
-                var quick = group("quickActions", UiNode.Kind.CARD_GRID, "", List.of(
-                        actionCard("improve", "Text verbessern", "Klarer, präziser und stilistisch stimmig.", "menu.writingAssist", idle),
-                        actionCard("proofread", "Rechtschreibung prüfen", "Grammatik, Schreibweise und Zeichensetzung.", "edit.uniqueLines", idle),
-                        actionCard("summarize", "Zusammenfassen", "Kernaussagen und offene Punkte auf einen Blick.", "menu.bulletList", idle),
-                        actionCard("structure", "Dokumentstruktur prüfen", "Gliederung, Logik und Leserführung analysieren.", "menu.documentStructure", idle),
-                        actionCard("shorten", "Kürzer formulieren", "Auf das Wesentliche konzentrieren.", "menu.outdent", idle),
-                        actionCard("expand", "Ausführlicher formulieren", "Zusammenhänge verständlicher erläutern.", "menu.indent", idle),
-                        actionCard("translateSelected", "Übersetzen", "Sinngenau mit konsistenter Fachterminologie.", "menu.language", idle)));
-                if (messages.isEmpty()) {
-                    conversation.add(quick);
-                } else if (idle) {
-                    conversation.add(new UiNode("quickDetails", UiNode.Kind.DETAILS, "Schnellaktionen", "false",
-                            true, true, false, 0, 100, List.of(), List.of(), List.of(), List.of(quick)));
+            }
+            if (idle) {
+                var quickControls = new ArrayList<UiNode>();
+                quickControls.add(group("quickActions", UiNode.Kind.FLOW, "", List.of(
+                        iconButton("improve", "Text verbessern", "menu.writingAssist", idle),
+                        iconButton("proofread", "Rechtschreibung prüfen", "edit.uniqueLines", idle),
+                        iconButton("summarize", "Zusammenfassen", "menu.bulletList", idle),
+                        iconButton("structure", "Struktur prüfen", "menu.documentStructure", idle),
+                        iconButton("shorten", "Kürzen", "menu.outdent", idle),
+                        iconButton("expand", "Ausführlicher", "menu.indent", idle),
+                        iconButton("translateSelected", "Übersetzen", "menu.language", idle))));
+                var templates = templates();
+                if (!templates.isEmpty()) {
+                    quickControls.add(UiNode.leaf("ownTemplates", UiNode.Kind.LABEL, "Eigene Vorlagen", ""));
+                    var actions = new ArrayList<UiNode>();
+                    int pages = (templates.size() + 39) / 40;
+                    quickPage = Math.min(quickPage, pages - 1);
+                    templates.keySet().stream().skip(quickPage * 40L).limit(40)
+                            .forEach(name -> actions.add(button(templateId(name), name, idle)));
+                    quickControls.add(group("quickTemplates", UiNode.Kind.FLOW, "", actions));
+                    if (pages > 1) quickControls.add(group("quickPages", UiNode.Kind.FLOW, "", List.of(
+                            button("quickPrevious", "Zurück", quickPage > 0),
+                            button("quickNext", "Weiter", quickPage + 1 < pages))));
                 }
+                quickControls.add(new UiNode("translationTarget", UiNode.Kind.GRID, "", "", idle, true, false, 0, 100,
+                        List.of(), List.of(), List.of(), List.of(
+                                UiNode.leaf("translationLabel", UiNode.Kind.LABEL, "Zielsprache", ""),
+                                combo("translationLanguage", "Zielsprache", List.of("Deutsch", "Englisch", "Französisch", "Spanisch", "Italienisch"), translationLanguage))));
+                children.add(new UiNode("quickDetails", UiNode.Kind.DETAILS, "Schnellaktionen",
+                        Boolean.toString(messages.isEmpty()), true, true, false, 0, 100,
+                        List.of(), List.of(), List.of(), List.of(group("quickContent", UiNode.Kind.VBOX, "", quickControls))));
             }
             for (int i = 0; i < messages.size(); i++) {
                 var message = messages.get(i);
@@ -994,12 +1220,14 @@ public final class EditorAssistant implements PluginV2 {
                                     ? " · Bearbeiten" : " · Lesen")).collect(java.util.stream.Collectors.joining("\n"))));
                 }
             }
+            int historyIndex = children.size();
             children.add(group("history", UiNode.Kind.SCROLL, messages.isEmpty() ? "" : "end", List.of(group("messages", UiNode.Kind.VBOX, "", conversation))));
             if (!status.isBlank()) children.add(UiNode.leaf("status", UiNode.Kind.LABEL, bounded(status, 1024), ""));
             if (task != null || !testRequest.isEmpty()) children.add(UiNode.leaf("progress", UiNode.Kind.PROGRESS, "Auftrag läuft", "-1"));
+            int inputIndex = -1;
             if (!pendingDeletion.isEmpty()) {
                 children.add(UiNode.leaf("deletionQuestion", UiNode.Kind.LABEL,
-                        ("overwriteTemplate".equals(pendingDeletion) ? "Vorlage überschreiben?" : "Eintrag wirklich löschen?"), ""));
+                        deletionQuestion(), ""));
                 children.add(UiNode.leaf("deletionTarget", UiNode.Kind.LABEL,
                         bounded("chat".equals(pendingDeletion) && allChats().containsKey(deletionTarget)
                                 ? allChats().get(deletionTarget).title() : deletionTarget, 160), ""));
@@ -1015,11 +1243,10 @@ public final class EditorAssistant implements PluginV2 {
                         button("dismiss", "Abbrechen", true))));
             } else {
                 var active = activeDocument();
-                if (!model.isEmpty()) {
+                {
                     if (active != null) children.add(UiNode.leaf("context", UiNode.Kind.LABEL,
                         bounded(active.title(), 160) + (MARK.equals(scope) && active.selectionStart() >= 0
                                 ? " · " + (active.selectionEnd() - active.selectionStart()) + " Zeichen" : ""), ""));
-                    children.add(UiNode.leaf("scopeLabel", UiNode.Kind.LABEL, "Arbeitsbereich", ""));
                     List<String> options = List.of(MARK, DOCUMENT, SELECTED, ALL);
                     children.add(new UiNode("scope", UiNode.Kind.COMBO_BOX, "Arbeitsbereich", scope.isEmpty() ? DOCUMENT : scope,
                             idle, true, false, 0, 100, options, List.of(), List.of(), List.of()));
@@ -1043,11 +1270,14 @@ public final class EditorAssistant implements PluginV2 {
                                 0, 100, List.of(), List.of(), List.of(), List.of(group("documentScroll", UiNode.Kind.SCROLL, "",
                                 List.of(group("documentList", UiNode.Kind.VBOX, "", controls))))));
                     }
-                    children.add(control("direct", UiNode.Kind.CHECK_BOX, "Direkt bearbeiten (Bestätigung je Auftrag)", Boolean.toString(direct), idle));
+                    if (connected) children.add(control("direct", UiNode.Kind.CHECK_BOX, "Direkt bearbeiten", Boolean.toString(direct), idle));
                 }
+                inputIndex = children.size();
                 children.add(new UiNode("input", UiNode.Kind.COMPOSER,
                         connected ? "Ihre Anweisung …" : "Auftrag vorbereiten …", input, idle, true, false,
-                        0, 100, List.of("send", "cancel"), List.of(), List.of(), List.of()));
+                        0, 100, focusInput ? List.of("send", "cancel", "focus", "fill") : List.of("send", "cancel", "fill"),
+                        List.of(), List.of(), List.of()));
+                focusInput = false;
                 if (task != null || !testRequest.isEmpty()) children.add(group("actions", UiNode.Kind.FLOW, "",
                         List.of(button("cancel", "Abbrechen", true))));
                 else if (connected) children.add(group("actions", UiNode.Kind.FLOW, "", List.of(
@@ -1059,8 +1289,33 @@ public final class EditorAssistant implements PluginV2 {
             if (retryAvailable && idle) secondary.add(button("retry", "Erneut prüfen", true));
             if (!transaction.isEmpty() && idle) secondary.add(button("undo", "Rückgängig", true));
             if (!secondary.isEmpty()) children.add(group("secondary", UiNode.Kind.FLOW, "", secondary));
+            var upper = new ArrayList<UiNode>();
+            upper.add(scrollRegion("toolbar", children.subList(0, historyIndex), messages.isEmpty() ? 72 : 45));
+            upper.add(children.get(historyIndex));
+            int end = inputIndex < 0 ? children.size() : inputIndex;
+            if (end > historyIndex + 1)
+                upper.add(scrollRegion("controls", children.subList(historyIndex + 1, end), 32));
+            var top = group("upper", UiNode.Kind.VBOX, "", upper);
+            if (inputIndex < 0) return publishRoot(upper);
+            var bottom = scrollRegion("composer", children.subList(inputIndex, children.size()), 0);
+            var root = new UiNode("root", UiNode.Kind.VERTICAL_SPLIT, "KI-Editor", "", true, true, false, 25, 100,
+                    List.of(), List.of(), List.of(), List.of(top, bottom));
+            return publishView(root);
+        }
+
+        UiNode scrollRegion(String id, List<UiNode> children, int limit) {
+            return new UiNode(id, UiNode.Kind.SCROLL, "", "", true, true, false, limit, 100,
+                    List.of(limit == 0 ? "fill" : "limit"), List.of(), List.of(),
+                    List.of(group(id + "Content", UiNode.Kind.VBOX, "", children)));
+        }
+
+        CompletionStage<Void> publishRoot(List<UiNode> children) {
             var root = new UiNode("root", UiNode.Kind.VBOX, "KI-Editor", "", true, true, false, 0, 100,
                     List.of(), List.of(), List.of(), children);
+            return publishView(root);
+        }
+
+        CompletionStage<Void> publishView(UiNode root) {
             return host.publishUiView(new UiView(origin, VIEW, "KI-Editor", UiView.Dock.RIGHT, true, root, List.of(), List.of()));
         }
     }
@@ -1084,9 +1339,13 @@ public final class EditorAssistant implements PluginV2 {
                 List.of(), List.of(), List.of(), List.of());
     }
 
-    private static UiNode actionCard(String id, String label, String description, String icon, boolean enabled) {
-        return new UiNode(id, UiNode.Kind.ACTION_CARD, label, description, enabled, true, false, 0, 100,
-                List.of(icon, "send"), List.of(), List.of(), List.of());
+    private static String templateId(String name) {
+        return "quickTemplate." + UUID.nameUUIDFromBytes(name.getBytes(java.nio.charset.StandardCharsets.UTF_8));
+    }
+
+    private static UiNode iconButton(String id, String label, String icon, boolean enabled) {
+        return new UiNode(id, UiNode.Kind.ICON_BUTTON, label, "", enabled, true, false, 0, 100,
+                List.of(icon), List.of(), List.of(), List.of());
     }
 
     private static UiNode button(String id, String label, boolean enabled) {

@@ -4,7 +4,7 @@ Eigenständig versionierte Java-25-Plugins für Mardexas. Jedes Modul unter
 `plugins/` enthält POM, Manifest, Implementierung und Tests. Das Editor-SDK
 ist eine `provided`-Abhängigkeit. Neue Module werden im Root-POM registriert.
 
-## Markdown-Aufgaben 2.1
+## Markdown-Aufgaben 2.2
 
 Nach der Aktivierung erscheint **Aufgaben** neben dem Dokument. Checkboxen an
 der Zeile und in der Liste ändern den Status. Die Liste aktualisiert sich beim
@@ -47,7 +47,7 @@ maximal 256 Checkboxen im Umfeld des Cursors. Beim
 Initialisieren gelten Grenzen von 16 Mi UTF-16-Codeeinheiten, 49.152 Absätzen
 und rund 20.000 Indexeinträgen.
 
-## KI-Editor 2.0.5
+## KI-Editor 2.3.0
 
 Der [KI-Editor](plugins/ai-editor/README.md) ermöglicht Chat-gesteuerte Bearbeitung
 und Analyse bereits geöffneter Dokumente. Die Dokumentation beschreibt die
@@ -56,10 +56,10 @@ Tokenbudgets.
 
 ## Build und Paket
 
-Markdown-Aufgaben 2.1 benötigt einen Mardexas-Host mit Plugin-API 2,
-Vertragsrevision 4. Der KI-Editor benötigt Vertragsrevision 10. Verwende den
+Beide Plugins benötigen einen Mardexas-Host mit Plugin-API 2,
+Vertragsrevision 13 für den KI-Editor und 11 für Markdown Tasks. Verwende den
 dazugehörigen Editor-Quellstand und dessen SDK.
-Der lokale Editor-Branch verwendet die Maven-Version `1.2.0`. Bei einem
+Mardexas 1.4.0 verwendet die Maven-Version `1.4.0`. Bei einem
 anderen kompatiblen SDK gib dessen Version mit `-Dmardexas.sdk.version=…` an.
 
 ```sh
@@ -71,8 +71,8 @@ Signiere die erzeugte JAR mit einem externen Ed25519-Schlüssel im PKCS#8-DER-Fo
 
 ```sh
 bash scripts/package-plugin.sh plugins/markdown-tasks/manifest.json \
-  plugins/markdown-tasks/target/markdown-tasks-2.1.0.jar \
-  /path/to/publisher.pk8 markdown-tasks-2.1.0.mpx \
+  plugins/markdown-tasks/target/markdown-tasks-2.2.0.jar \
+  /path/to/publisher.pk8 markdown-tasks-2.2.0.mpx \
   /path/to/plugin-sdk.jar /path/to/gson.jar
 ```
 
@@ -94,7 +94,7 @@ mvn -B -ntp -pl integration-demos -am \
   -Djacoco.skip=true -Dsurefire.failIfNoSpecifiedTests=false \
   -Dmardexas.sandbox.tests=true \
   -Dtest=PluginHostDemoTest#externalTaskPluginNavigatesEditsAndUndoesInSandbox \
-  -Dmardexas.test.external.tasks.jar=/path/to/markdown-tasks-2.1.0.jar \
+  -Dmardexas.test.external.tasks.jar=/path/to/markdown-tasks-2.2.0.jar \
   -Dmardexas.test.external.tasks.manifest=/path/to/manifest.json package
 ```
 
@@ -146,3 +146,26 @@ Die Allokationen bestätigten die Einsparungen aus der ersten Messreihe.
 Bei 100 Aufgaben am Anfang streute die CPU-Zeit (109 → 106 µs), während
 sich die Allokation belastbar von 58.352 auf 19.424 Byte verringerte.
 Die beiden oben genannten CPU-Ziele bleiben in diesen Fällen offen.
+
+## Installation / Installation
+
+Unter **Extras → Plugins verwalten → Plugins auf GitHub** den Katalog öffnen
+oder die signierte MPX-Datei aus dem Release lokal auswählen. Den Schlüssel
+und die Berechtigungen prüfen. Der Herausgeber ist `mardexas`.
+
+Open **Tools → Manage plugins → Plugins on GitHub** or select the signed MPX
+file locally. Review the publisher key and permissions before installation.
+
+Ed25519 SHA-256 (X.509 DER)
+`1fcb1876e18c34e5ddb0ceb09dd6b202cedc9556fbd92eb7baa1618c13909818`
+
+## License
+
+Copyright © 2026 Rainer Garbotz. GPL-3.0-or-later. See [LICENSE](LICENSE).
+
+## Release
+
+Run `mvn verify` with the matching editor SDK, then use
+`python3 scripts/release.py v1.0.0 publisher.pk8 publisher.der plugin-sdk.jar gson.jar release`
+with absolute paths to the external keys and dependencies. Upload all generated
+assets together. Add a catalog.json with name and description to each new module.

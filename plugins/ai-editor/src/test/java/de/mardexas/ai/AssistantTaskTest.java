@@ -281,7 +281,10 @@ class AssistantTaskTest {
             String data = Base64.getEncoder().encodeToString(reply.toString().getBytes(StandardCharsets.UTF_8));
             assistant.onHttpResult(new PluginExternalServices.AsyncHttpResult("origin", requests.getLast().requestId(),
                     new PluginExternalServices.HttpResult(200, Map.of(), data), "")).toCompletableFuture().join();
-            assertTrue(views.get().root().children().stream().flatMap(node -> node.children().stream()).anyMatch(node -> node.id().equals("retry") && node.enabled()));
+            var composer = views.get().root().children().getLast();
+            assertEquals("composer", composer.id());
+            assertTrue(composer.children().getFirst().children().stream().flatMap(node -> node.children().stream())
+                    .anyMatch(node -> node.id().equals("retry") && node.enabled()));
             assistant.onUiEvent(new UiEvent("origin", "ai-editor", "retry", "click", Map.of())).toCompletableFuture().join();
             assertEquals(List.of(Operation.LIST, Operation.LIST, Operation.PREVIEW, Operation.LIST), calls.stream().map(Request::operation).toList());
             String fresh = new String(Base64.getDecoder().decode(requests.getLast().data()), StandardCharsets.UTF_8);
@@ -311,7 +314,7 @@ class AssistantTaskTest {
                 });
         try (var assistant = new EditorAssistant()) {
             assistant.activate(host, null).toCompletableFuture().join();
-            assertEquals(List.of("chat", "improve", "proofread", "shorten", "expand", "summarize", "structure", "translate"),
+            assertEquals(List.of("chat", "scope.mark", "scope.document", "scope.selected", "scope.all", "improve", "proofread", "shorten", "expand", "summarize", "structure", "translate"),
                     assistant.contributions().commands().stream().map(command -> command.id()).toList());
             assistant.onUiEvent(new UiEvent("origin", "ai-editor", "approve", "click",
                     Map.of("input", "Draft instruction"))).toCompletableFuture().join();

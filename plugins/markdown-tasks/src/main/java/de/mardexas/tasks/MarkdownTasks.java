@@ -25,6 +25,10 @@ public final class MarkdownTasks implements PluginV2 {
                 Set.of(PluginContributions.Location.MENU, PluginContributions.Location.PALETTE))));
     }
 
+    @Override public CompletionStage<Void> onShowView(String documentId) {
+        return execute(new PluginCommand("tasks", documentId));
+    }
+
     @Override public CompletionStage<Void> execute(PluginCommand command) {
         var session = session(command.documentId());
         return tolerate(session.document.update(command.documentId(), null).thenCompose(ignored -> session.render(true)));

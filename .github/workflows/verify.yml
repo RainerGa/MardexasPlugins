@@ -1,0 +1,20 @@
+name: Verify plugins
+on: [push, pull_request]
+permissions:
+  contents: read
+jobs:
+  verify:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7.0.1
+      - uses: actions/setup-java@v6.2.0
+        with:
+          distribution: temurin
+          java-version: '25'
+      - uses: actions/checkout@v7.0.1
+        with:
+          repository: RainerGa/Mardexas
+          ref: v1.4.0
+          path: host
+      - run: mvn -B -ntp -f host/pom.xml -pl plugin-sdk -am install
+      - run: mvn -B -ntp verify

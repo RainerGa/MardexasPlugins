@@ -1,8 +1,8 @@
 {
   "id": "mardexas.markdown-tasks",
-  "version": "2.1.0",
+  "version": "2.2.0",
   "apiVersion": 2,
-  "minimumApiRevision": 4,
+  "minimumApiRevision": 11,
   "publisher": "mardexas",
   "entryPoint": "de.mardexas.tasks.MarkdownTasks",
   "permissions": [

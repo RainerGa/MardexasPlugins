@@ -1,8 +1,8 @@
 {
   "id": "mardexas.ai-editor",
-  "version": "2.0.5",
+  "version": "2.3.0",
   "apiVersion": 2,
-  "minimumApiRevision": 10,
+  "minimumApiRevision": 13,
   "publisher": "mardexas",
   "entryPoint": "de.mardexas.ai.EditorAssistant",
   "permissions": [
@@ -37,5 +37,11 @@
   "optionalPermissions": [
     "settings",
     "ui.dialogs"
-  ]
+  ],
+  "preferredShortcuts": {
+    "scope.mark": "Shortcut+Shift+1",
+    "scope.document": "Shortcut+Shift+2",
+    "scope.selected": "Shortcut+Shift+3",
+    "scope.all": "Shortcut+Shift+4"
+  }
 }

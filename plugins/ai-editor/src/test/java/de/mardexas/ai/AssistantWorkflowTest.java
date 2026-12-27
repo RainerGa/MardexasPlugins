@@ -21,6 +21,10 @@ class AssistantWorkflowTest {
         PluginSettings.Snapshot settings;
         UiView view;
         int lists;
+        boolean secondTab;
+        boolean marked;
+        String model = "mock";
+        boolean firstTabClosed;
         int publications;
         int writes;
         WorkspaceAutomation.Request revealed;
@@ -30,14 +34,28 @@ class AssistantWorkflowTest {
         boolean confirmDialog;
         int dialogs;
 
+        PluginContextV2 host;
+        de.richmarkdown.plugins.PluginSessionData session = new de.richmarkdown.plugins.PluginSessionData("library", 0, "");
+
         Fixture(AssistantLibrary.Data library, boolean modal) {
+            this(library, modal, true);
+        }
+
+        Fixture(AssistantLibrary.Data library, boolean modal, boolean storage) {
             settings = new PluginSettings.Snapshot(1, AssistantLibrary.encode(library));
-            var host = (PluginContextV2) Proxy.newProxyInstance(PluginContextV2.class.getClassLoader(),
+            host = (PluginContextV2) Proxy.newProxyInstance(PluginContextV2.class.getClassLoader(),
                     new Class<?>[]{PluginContextV2.class}, (_, method, args) -> switch (method.getName()) {
                 case "publishUiView" -> { view = (UiView) args[0]; publications++; yield completed(null); }
-                case "httpConfigurationDetails" -> completed(new PluginExternalServices.HttpConfiguration("mock", generation));
+                case "httpConfigurationDetails" -> completed(new PluginExternalServices.HttpConfiguration(model, generation));
                 case "submitConfiguredHttp" -> { requests.add((PluginExternalServices.ConfiguredHttpRequest) args[0]); yield completed(null); }
                 case "cancelHttp" -> completed(null);
+                case "readSession" -> completed(session);
+                case "writeSession" -> {
+                    var update = (de.richmarkdown.plugins.PluginSessionData) args[0];
+                    assertEquals(session.revision(), update.revision());
+                    session = new de.richmarkdown.plugins.PluginSessionData("library", update.revision() + 1, update.value());
+                    yield completed(session);
+                }
                 case "readSettings" -> completed(settings);
                 case "writeSettings" -> {
                     writes++;
@@ -52,9 +70,15 @@ class AssistantWorkflowTest {
                     yield switch (request.operation()) {
                         case LIST -> {
                             lists++;
-                            yield completed(new WorkspaceAutomation.Result(List.of(
-                                    new WorkspaceAutomation.OpenDocument(new WorkspaceAutomation.Reference("doc", revision),
-                                            "Document", 64000, false, true, true, -1, -1)), null, null, ""));
+                            var tabs = new ArrayList<WorkspaceAutomation.OpenDocument>();
+                            boolean first = DOCUMENT.equals(request.documentId());
+                            if (!firstTabClosed) tabs.add(new WorkspaceAutomation.OpenDocument(
+                                    new WorkspaceAutomation.Reference("doc", revision),
+                                    "Document", 64000, false, true, first, marked ? 2 : -1, marked ? 7 : -1));
+                            if (secondTab) tabs.add(new WorkspaceAutomation.OpenDocument(
+                                    new WorkspaceAutomation.Reference("second", revision),
+                                    "Second", 64000, false, true, !first, -1, -1));
+                            yield completed(new WorkspaceAutomation.Result(tabs, null, null, ""));
                         }
                         case READ_RANGE -> completed(new WorkspaceAutomation.Result(List.of(),
                                 new DocumentSlice("doc", revision, 64000, request.start(),
@@ -75,7 +99,7 @@ class AssistantWorkflowTest {
                 default -> throw new UnsupportedOperationException(method.getName());
             });
             var permissions = modal ? Set.of("settings", "ui.dialogs") : Set.of("settings");
-            assistant.activate(host, new HostCapabilities(2, 10, permissions, ChunkedJsonFrames.MAX_MESSAGE_BYTES))
+            assistant.activate(host, new HostCapabilities(2, 12, storage ? permissions : Set.of(), ChunkedJsonFrames.MAX_MESSAGE_BYTES))
                     .toCompletableFuture().join();
             assistant.execute(new PluginCommand("chat", DOCUMENT)).toCompletableFuture().join();
         }
@@ -120,26 +144,160 @@ class AssistantWorkflowTest {
         @Override public void close() { assistant.close(); }
     }
 
+    @Test void markingRequiresSelectionAndCanBePreparedWithoutModel() {
+        try (var f = new Fixture(AssistantLibrary.empty(), false, false)) {
+            f.model = "";
+            var command = new PluginCommand("scope.mark", DOCUMENT);
+            f.assistant.execute(command).toCompletableFuture().join();
+            assertEquals("Aktuelles Dokument", f.node("scope").value());
+            assertTrue(f.node("status").label().contains("markieren"));
+            f.marked = true;
+            f.assistant.execute(command).toCompletableFuture().join();
+            assertEquals("Aktuelle Markierung", f.node("scope").value());
+            assertTrue(f.node("input").options().contains("focus"));
+            assertTrue(f.requests.isEmpty());
+        }
+    }
+
+    @Test void scopeCommandsPreserveDraftAndNeverSubmit() {
+        try (var f = new Fixture(AssistantLibrary.empty(), false, false)) {
+            f.event("input", Map.of("input", "Entwurf"));
+            for (String id : List.of("scope.all", "scope.selected", "scope.document")) {
+                f.assistant.execute(new PluginCommand(id, DOCUMENT)).toCompletableFuture().join();
+                assertEquals(f.assistant.contributions().commands().stream().filter(c -> c.id().equals(id))
+                        .findFirst().orElseThrow().title(), f.node("scope").value());
+                assertEquals("Entwurf", f.node("input").value());
+                assertTrue(f.node("input").options().contains("focus"));
+            }
+            assertTrue(f.requests.isEmpty());
+        }
+    }
+
+    @Test void windowSessionSurvivesProcessReplacementWithoutSettings() {
+        try (var f = new Fixture(AssistantLibrary.empty(), false, false)) {
+            f.event("input", Map.of("input", "First draft"));
+            f.event("templates");
+            assertNull(f.node("saveLocalTemplate"));
+            f.event("saveTemplate", Map.of("templateName", "Reusable", "templateText", "Prompt"));
+            f.event("chat");
+            f.assistant.onShowView("other").toCompletableFuture().join();
+            assertEquals("", f.node("input").value());
+            f.assistant.onUiEvent(new UiEvent("other", "ai-editor", "input", "action", Map.of("input", "Second draft")))
+                    .toCompletableFuture().join();
+            f.assistant.close();
+            try (var restored = new EditorAssistant()) {
+                restored.activate(f.host, new HostCapabilities(2, 12, Set.of(), ChunkedJsonFrames.MAX_MESSAGE_BYTES))
+                        .toCompletableFuture().join();
+                restored.onShowView("other").toCompletableFuture().join();
+                assertEquals("Second draft", f.node("input").value());
+                restored.onShowView(DOCUMENT).toCompletableFuture().join();
+                assertEquals("First draft", f.node("input").value());
+                for (var event : List.of("templates", "useTemplate")) {
+                    restored.onUiEvent(new UiEvent(DOCUMENT, "ai-editor", event, "action", Map.of()))
+                            .toCompletableFuture().join();
+                }
+                assertEquals("First draft\nPrompt", f.node("input").value());
+                assertEquals(0, f.writes);
+            }
+        }
+    }
+
+    @Test void closedTabKeepsConversationButNoLongerBlocksDeletion() {
+        try (var f = new Fixture(AssistantLibrary.empty(), false, false)) {
+            f.send("First request");
+            f.answer("{\"action\":\"answer\",\"message\":\"First reply\"}");
+            f.secondTab = true;
+            f.assistant.onShowView("other").toCompletableFuture().join();
+            for (String action : List.of("conversations", "removeChat")) {
+                f.assistant.onUiEvent(new UiEvent("other", "ai-editor", action, "action", Map.of()))
+                        .toCompletableFuture().join();
+            }
+            assertNull(f.node("confirmDeletion"));
+            f.firstTabClosed = true;
+            f.assistant.onUiEvent(new UiEvent("other", "ai-editor", "removeChat", "action", Map.of()))
+                    .toCompletableFuture().join();
+            assertNotNull(f.node("confirmDeletion"));
+            f.assistant.onUiEvent(new UiEvent("other", "ai-editor", "confirmDeletion", "action", Map.of()))
+                    .toCompletableFuture().join();
+            assertNotNull(f.node("emptyChats"));
+        }
+    }
+
+    @Test void sessionConversationsAndTemplatesCanBeReopenedAndDeletedWithoutSettings() {
+        try (var f = new Fixture(AssistantLibrary.empty(), false, false)) {
+            f.send("First request");
+            f.answer("{\"action\":\"answer\",\"message\":\"First reply\"}");
+            f.event("conversations");
+            assertNull(f.node("saveChat"));
+            f.event("saveSessionChat", Map.of("conversationName", "Window chat"));
+            f.event("chat");
+            f.event("clear");
+            f.event("conversations");
+            assertTrue(f.node("chooseChat").value().startsWith("Window chat"));
+            f.event("openChat");
+            assertEquals("First request", f.node("message0").value());
+            f.event("conversations");
+            f.event("removeChat");
+            f.event("cancelDeletion");
+            assertNotNull(f.node("chooseChat"));
+            f.event("removeChat");
+            f.event("confirmDeletion");
+            assertNotNull(f.node("emptyChats"));
+            f.event("templates");
+            f.event("saveTemplate", Map.of("templateText", "Original", "templateName", "Example"));
+            f.event("saveTemplate", Map.of("templateText", "New", "templateName", "Example"));
+            f.event("cancelDeletion");
+            f.event("useTemplate");
+            assertEquals("Original", f.node("input").value());
+            f.event("templates");
+            f.event("removeTemplate");
+            f.event("confirmDeletion");
+            assertNotNull(f.node("emptyTemplates"));
+            assertEquals(0, f.writes);
+        }
+    }
+
+    @Test void templatesAppearAsQuickActionsAndKeepTheDraft() {
+        try (var f = new Fixture(AssistantLibrary.empty(), false, false)) {
+            f.event("templates");
+            f.event("saveTemplate", Map.of("templateName", "Mein Auftrag", "templateText", "Zusatz"));
+            f.event("chat");
+            assertEquals(UiNode.Kind.VERTICAL_SPLIT, f.view.root().kind());
+            assertEquals(25, f.view.root().min());
+            var action = f.node("quickTemplates").children().getFirst();
+            assertEquals(UiNode.Kind.BUTTON, action.kind());
+            assertEquals("Mein Auftrag", action.label());
+            f.event(action.id(), Map.of("input", "Entwurf"));
+            assertEquals("Entwurf\nZusatz", f.node("input").value());
+            assertEquals(0, f.requests.size());
+            f.event("templates");
+            f.event("removeTemplate");
+            f.event("confirmDeletion");
+            f.event("chat");
+            assertNull(f.node("quickTemplates"));
+        }
+    }
+
     @Test void quickActionsHaveTaskSpecificEditablePromptsAndPreserveDrafts() {
         try (var f = new Fixture(AssistantLibrary.empty(), false)) {
-            assertEquals(UiNode.Kind.HEADING, f.node("welcome").kind());
+            assertEquals(UiNode.Kind.DETAILS, f.node("quickDetails").kind());
             var quickActions = f.node("quickActions");
-            assertEquals(UiNode.Kind.CARD_GRID, quickActions.kind());
+            assertEquals(UiNode.Kind.FLOW, quickActions.kind());
             assertEquals(7, quickActions.children().size());
-            assertTrue(quickActions.children().stream().allMatch(card -> card.kind() == UiNode.Kind.ACTION_CARD));
+            assertTrue(quickActions.children().stream().allMatch(card -> card.kind() == UiNode.Kind.ICON_BUTTON && card.options().size() == 1));
             assertTrue(quickActions.children().contains(f.node("translateSelected")));
-            assertTrue(f.node("header").children().contains(f.node("translationTarget")));
+            assertTrue(f.node("quickContent").children().contains(f.node("translationTarget")));
             assertEquals(UiNode.Kind.GRID, f.node("translationTarget").kind());
             assertEquals(List.of(f.node("translationLabel"), f.node("translationLanguage")),
                     f.node("translationTarget").children());
-            assertNull(Fixture.find(f.node("history"), "translationLanguage"));
+            assertNull(Fixture.find(f.node("header"), "translationLanguage"));
             Map<String, String> requirements = Map.of("improve", "Zielgruppe", "proofread", "Zeichensetzung",
                     "summarize", "Ändere keine Dokumente", "structure", "Fundstellen", "shorten", "Einschränkungen",
                     "expand", "Informationslücken");
             for (var entry : requirements.entrySet()) {
                 var card = f.node(entry.getKey());
-                assertEquals(UiNode.Kind.ACTION_CARD, card.kind());
-                assertFalse(card.value().isBlank());
+                assertEquals(UiNode.Kind.ICON_BUTTON, card.kind());
+                assertFalse(card.label().isBlank());
                 f.event(entry.getKey(), Map.of("input", "Mein Auftrag", "scope", "Aktuelles Dokument"));
                 String prompt = f.node("input").value();
                 assertTrue(prompt.startsWith("Mein Auftrag\n\n"));
@@ -182,12 +340,12 @@ class AssistantWorkflowTest {
         var library = AssistantLibrary.empty();
         library.templates().put("Example", "Original");
         try (var f = new Fixture(library, true)) {
-            f.event("library");
-            f.event("saveTemplate", Map.of("input", "Replacement", "templateName", "Example"));
+            f.event("templates");
+            f.event("saveLocalTemplate", Map.of("templateText", "Replacement", "templateName", "Example"));
             assertEquals(1, f.dialogs);
             assertEquals(0, f.writes);
             f.confirmDialog = true;
-            f.event("saveTemplate", Map.of("input", "Replacement", "templateName", "Example"));
+            f.event("saveLocalTemplate", Map.of("templateText", "Replacement", "templateName", "Example"));
             assertEquals("Replacement", AssistantLibrary.decode(f.settings).templates().get("Example"));
             f.failWrite = true;
             f.event("removeTemplate", Map.of("chooseTemplate", "Example"));
@@ -201,7 +359,7 @@ class AssistantWorkflowTest {
         var library = AssistantLibrary.empty();
         for (int i = 0; i < 300; i++) library.templates().put("Template " + i, "Prompt");
         try (var f = new Fixture(library, false)) {
-            f.event("library");
+            f.event("templates");
             assertEquals(40, f.node("chooseTemplate").options().size());
             f.event("templateNext");
             assertEquals("Template 40", f.node("chooseTemplate").options().getFirst());
@@ -209,7 +367,7 @@ class AssistantWorkflowTest {
             assertNotNull(f.node("confirmDeletion"));
             f.event("cancelDeletion");
             assertEquals(0, f.writes);
-            f.event("libraryFilter", Map.of("libraryFilter", "Template 299"));
+            f.event("templateFilter", Map.of("templateFilter", "Template 299"));
             assertEquals(List.of("Template 299"), f.node("chooseTemplate").options());
         }
     }
@@ -222,9 +380,10 @@ class AssistantWorkflowTest {
         library.conversations().put("12345678-first", first);
         library.conversations().put("12345678-second", second);
         try (var f = new Fixture(library, false)) {
-            f.event("library");
+            f.event("conversations");
             assertEquals(2, Set.copyOf(f.node("chooseChat").options()).size());
-            f.event("saveTemplate", Map.of("input", "Replacement", "templateName", "Shared"));
+            f.event("templates");
+            f.event("saveLocalTemplate", Map.of("templateText", "Replacement", "templateName", "Shared"));
             assertNotNull(f.node("confirmDeletion"));
             library.templates().put("Shared", "Concurrent change");
             f.settings = new PluginSettings.Snapshot(f.settings.revision() + 1, AssistantLibrary.encode(library));
@@ -244,6 +403,7 @@ class AssistantWorkflowTest {
             assertEquals("Edit", f.node("input").value());
             f.send("New draft");
             f.event("cancel");
+            assertEquals("Auftrag abgebrochen.", f.node("messages").children().getLast().value());
             f.answer("{\"action\":\"answer\",\"message\":\"Late reply\"}");
             assertEquals("New draft", f.node("input").value());
             assertFalse(ModelProtocol.JSON.toJson(f.view).contains("Late reply"));
@@ -260,6 +420,8 @@ class AssistantWorkflowTest {
             assertEquals(7, f.revealed.start());
             assertNotNull(f.node("approve"));
             f.event("discard");
+            assertEquals(List.of("Convert heading", "Proposed edit", "Änderungsvorschlag verfügbar.", "Vorschlag verworfen."),
+                    f.node("messages").children().stream().map(UiNode::value).toList());
             f.send("Next question");
             assertFalse(f.payload().contains("Proposed edit"));
         }

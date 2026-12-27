@@ -1,7 +1,7 @@
-# KI-Editor / AI Editor 2.0.5
+# KI-Editor / AI Editor 2.3.0
 
 Das Plugin erweitert Mardexas um einen dokumentbezogenen Assistenten. Es benötigt
-Plugin-API 2, Vertragsrevision 10.
+Plugin-API 2, Vertragsrevision 13.
 
 ## Einrichtung und Bedienung
 
@@ -22,14 +22,23 @@ Plugin-API 2, Vertragsrevision 10.
    Die Verbindungsprüfung erwartet eine gültige strukturierte Testantwort. Unterstützt der Anbieter das JSON-Schema nicht, wird der kompatible JSON-Modus für dieses Profil verwendet.
 4. Arbeitsbereich wählen und Auftrag eingeben. Enter sendet, Umschalt+Enter fügt einen
    Zeilenumbruch ein. Escape bricht einen laufenden Auftrag ab, wenn der Fokus im Chat liegt. Schnellaktionen stehen im Chat, Kontextmenü und der Befehlssuche bereit.
-   Die Startansicht bietet responsive Aktionskarten mit Kurzbeschreibungen. Jede Aktion fügt
+   Die sieben Standardaktionen tragen Symbole. Eigene Vorlagen erscheinen darunter als Textschaltflächen. Die Eingabe mit Sendeleiste belegt das untere Viertel der Plugin-Fläche. Darüber zeigt der scrollbare Verlauf Aufträge, Antworten und Ergebnisse in zeitlicher Reihenfolge. Jede Aktion fügt
    einen aufgabenspezifischen, bearbeitbaren Auftrag zur Eingabe hinzu und fokussiert das Eingabefeld. Zusammenfassung
    und Strukturprüfung liefern eine Analyse im Chat; redaktionelle Aufgaben enthalten
-   Vorgaben zum Erhalt der Fakten, Terminologie und Formatierung. Die Zielsprache wird oben neben den Modelleinstellungen gewählt und
+   Vorgaben zum Erhalt der Fakten, Terminologie und Formatierung. Die Zielsprache wird bei den Schnellaktionen gewählt und
    bleibt während des Gesprächs erhalten. Im Gespräch lassen sich die Schnellaktionen
    erneut aufklappen.
 
 ## Arbeitsbereich und Änderungsfreigabe
+
+Mit **Strg+Umschalt+1** wählen Sie die Markierung, mit **2** das aktuelle Dokument,
+mit **3** ausgewählte Dokumente und mit **4** alle geöffneten Dokumente.
+Halten Sie jeweils Strg und Umschalt gedrückt. Unter macOS verwenden Sie Cmd.
+Der KI-Editor öffnet den Chat des aktiven Dokuments und fokussiert die Eingabe.
+Sie können den Auftrag bereits vor der Modellkonfiguration vorbereiten.
+Die Bereichswahl sendet keine Daten. Unter **Befehle und Tastenkürzel** sehen
+Sie die aktuellen Belegungen und können diese ändern oder entfernen.
+
 
 - **Aktuelle Markierung** beschränkt Lese- und Änderungszugriffe auf den markierten Bereich.
 - **Aktuelles Dokument** erlaubt Zugriff auf das aktive Dokument.
@@ -49,16 +58,27 @@ Plugin-API 2, Vertragsrevision 10.
   geschlossen, weist der Host die Transaktion zurück. **Erneut prüfen** startet eine neue
   Prüfung. **Rückgängig** nimmt die letzte gemeinsame Änderung revisionsgebunden zurück.
 
-## Verlauf und Auftragsvorlagen
+## Chat, Gespräche und Vorlagen
 
-Unter **Verlauf und Vorlagen** können Gespräche der laufenden Plugin-Prozesssitzung erneut geöffnet
-und durchsucht werden. Bei der regelmäßigen Erneuerung des isolierten Prozesses
-verfallen ungespeicherte Gespräche und ausstehende Freigaben; eine aktuelle Eingabe
-kann erneut gesendet werden. Mit dem optionalen Recht `settings` kann ein Chat ausdrücklich
-lokal gespeichert oder gelöscht werden. Auftragsvorlagen werden mit einem eigenen Namen aus dem Eingabefeld
-angelegt und zur Wiederverwendung geladen. Vor Überschreiben und Löschen ist eine Bestätigung erforderlich. Mit der optionalen Freigabe `ui.dialogs` erscheint ein modaler Sicherheitsdialog, andernfalls eine Bestätigung im Chat. Beide Listen unterstützen Suche und Seiten mit jeweils 40 Einträgen. Der lokal verfügbare Speicher ist begrenzt.
-Gespeicherte Gespräche enthalten Nachrichten, keine Zugangsschlüssel oder ausführbare
-Änderungssätze. Beim Wiederöffnen wird der Dokumentkontext neu gewählt.
+Die rechte Leiste bleibt beim Dokumentwechsel geöffnet. Jedes Dokument hat seinen
+eigenen Chat und Entwurf. Unter **Gespräche** lassen sich Unterhaltungen suchen,
+benennen, öffnen und löschen. Nach dem Öffnen den Arbeitsbereich erneut auswählen.
+Unter **Vorlagen** einen Auftrag eingeben oder den Entwurf übernehmen, benennen
+und speichern. **Verwenden** fügt die Vorlage am Ende des Entwurfs ein.
+Suche und Seitenwechsel stehen in beiden Ansichten bereit.
+
+Einträge bleiben im Arbeitsspeicher bis zum Schließen des Arbeitsfensters oder
+Deaktivieren des Plugins. Der Editor startet das Plugin nicht zeitgesteuert neu.
+Bei einem ausdrücklich ausgelösten Prozesswechsel bleiben die Daten erhalten,
+laufende Aufträge und Freigaben verfallen. Der Sitzungsstand umfasst höchstens
+2.000.000 UTF-16-Einheiten einschließlich der Datenstruktur und muss in das
+Nachrichtenbudget passen. Bei Platzmangel ältere Einträge löschen.
+
+Mit `settings` erscheint zusätzlich **Lokal speichern**. In der persönlichen
+Vertrauensverwaltung lässt sich die Freigabe über **Plugins verwalten → Konfiguration**
+ändern. Dabei gehen ungespeicherte Sitzungsdaten verloren. Zentrale Vorgaben
+haben Vorrang. Löschen und Überschreiben erfordern eine Bestätigung. Mit
+`ui.dialogs` erfolgt sie im Dialog, sonst direkt in der Leiste.
 
 ## Funktionen
 
@@ -133,6 +153,8 @@ sends a synthetic JSON request without document contents and checks the expected
 Choose a selection, the current document, explicitly selected open documents
 (with individual read/write roles), or all open documents (confirmation required).
 Enter a prompt or choose a quick action. Enter submits, Shift+Enter inserts a newline. Escape cancels a running task when focus is in the chat.
+The seven built-in actions have icons. Saved templates appear below them as text buttons. Both append to the draft. The composer and send controls occupy the bottom quarter of the panel. The scrollable history above shows requests, answers and outcomes in chronological order.
+
 The default review workflow prepares changes, displays bounded text/Markdown
 excerpts and indicates formatting/attribute changes. Accept the desired document
 changes, or discard the proposal. Direct editing requires a separate confirmation
@@ -140,11 +162,24 @@ for each task. Document commands require their own confirmation. The host verifi
 all participating document revisions before atomic commit. Retry uses a fresh
 context; collective undo is available while targets remain unchanged.
 
-Conversations are available in memory during the plugin process session. Regular
-runner recycling expires unsaved conversations and pending approvals. The current
-draft can be submitted again after choosing the scope. The optional `settings`
-grant allows explicit local saving and deletion of named chats and reusable prompts. Overwriting a prompt or deleting an entry requires confirmation. The optional `ui.dialogs` permission enables modal confirmation; otherwise confirmation appears in the chat. Search and paging support larger libraries.
-Reopening a saved chat requires choosing its document context again. The provider
+Chat and draft follow the selected document in the shared right dock. Search,
+name, reopen or delete conversations under **Gespräche**. Choose the document
+scope again after reopening. Under **Vorlagen**, enter a prompt or use the draft,
+name it and save it. **Verwenden** appends the template to the draft.
+
+Conversations, drafts and templates last until the window closes or the plugin
+is disabled. The editor does not restart the plugin on a timer. An explicit
+restart preserves session data and invalidates pending tasks and approvals.
+The serialized session is limited to 2,000,000 UTF-16 units and must fit the
+message budget. Remove older entries if the session fills up.
+
+The optional `settings` grant adds explicit local saving. In personal mode,
+change this permission in the plugin configuration. This restarts the plugin
+and discards volatile data. Central policy takes priority. Deletion and
+replacement require confirmation, in a dialog with `ui.dialogs` or in the panel
+otherwise.
+
+The provider
 receives only task instructions, authorized metadata and requested data; read and
 model-call budgets apply. Reads are shortened when needed to fit the next request, with actual coordinates and checkpoint guidance. Elapsed time and provider-reported tokens are displayed when available.
 The plugin supports the existing native document-editing API, including text,
