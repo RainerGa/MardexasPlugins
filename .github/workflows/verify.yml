@@ -14,7 +14,7 @@ jobs:
       - uses: actions/checkout@v7.0.1
         with:
           repository: RainerGa/Mardexas
-          ref: v1.4.0
+          ref: 7ebd37fdd3bc16a887e9c42b1358022ac804d9d9
           path: host
       - run: mvn -B -ntp -f host/pom.xml -pl plugin-sdk -am install
       - run: mvn -B -ntp verify
