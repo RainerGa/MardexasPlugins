@@ -20,8 +20,11 @@ für durchgestrichene erledigte Aufgaben betrifft die Anzeige.
   um. Auf macOS entspricht `Ctrl` hier der Befehlstaste.
 - `Ctrl+Shift+X` schaltet die Aufgabe in der Cursorzeile um.
 - Enter setzt eine begonnene Aufgabenliste fort. Tab und Umschalt+Tab ändern die
-  Ebene. Tabellen, Codeabsätze und Überschriften lässt das Plugin bei der
-  Umwandlung aus.
+  Ebene.
+- In Tabellen bleiben Tab, Umschalt+Tab und Enter für die Tabellennavigation
+  verfügbar. Auch wenn eine Zelle mit `[ ]` oder `[x]` beginnt, bleibt der
+  Marker dort Text. **Als Aufgabe** überspringt Tabellen, Codeabsätze und
+  Überschriften auch dann, wenn du mehrere Absätze zusammen markierst.
 - Wähle im Aufgabenbereich **Termin setzen** und im Kalender ein Datum.
   Ein erneuter Klick auf das Kalendersymbol ändert es. **Entfernen** löscht
   den Termin. Jede Änderung lässt sich mit `Ctrl+Z` zurücknehmen.

@@ -115,6 +115,45 @@ class MarkdownTasksTest {
         }
     }
 
+    @Test void tableNavigationKeysStayWithTheEditorEvenAfterATaskMarker() {
+        String text = "😀 Einleitung\n  - [ ] Text\u200bStatus\u200bWert\u200b";
+        var host = new Host(text);
+        host.tableStarts = Set.of(text.indexOf("  - [ ]"));
+        long revision = host.revision;
+        try (var plugin = new MarkdownTasks()) {
+            await(plugin.activate(host, host.capabilities()));
+            // End of the first cell and the empty last cell at the end of the document.
+            for (int position : List.of(text.indexOf('\u200b'), text.length())) {
+                for (String key : List.of("TAB", "SHIFT_TAB", "ENTER")) {
+                    var request = new EditorHooks.Request("doc", revision, "key", key, position, "");
+                    assertEquals(EditorHooks.Result.declined(), await(plugin.onEditorHook(request)),
+                            key + " at " + position);
+                }
+            }
+            assertNull(host.edit);
+            assertEquals(revision, host.revision);
+            assertEquals(text, host.text);
+        }
+    }
+
+    @Test void convertingAMixedSelectionLeavesAllTableCellsIntact() {
+        String table = "Name\u200bStatus\u200b😀\u200b[x] Erledigt";
+        var host = new Host("Vorher\n" + table + "\nNachher");
+        host.tableStarts = Set.of(host.text.indexOf(table));
+        int after = host.text.indexOf("Nachher");
+        long revision = host.revision;
+        try (var plugin = new MarkdownTasks()) {
+            await(plugin.activate(host, host.capabilities()));
+            await(plugin.onDocumentEventV2(new DocumentEventV2("doc", revision, DocumentEventV2.Kind.OPENED,
+                    List.of(), host.text.length(), 0, host.text.length())));
+            await(plugin.onUiEvent(new UiEvent("doc", "tasks", "new", "action", java.util.Map.of())));
+            assertEquals(List.of(new TextEdit(0, 0, "[ ] "), new TextEdit(after, after, "[ ] ")),
+                    host.edit.changes());
+            assertEquals(revision + 1, host.revision);
+            assertEquals("[ ] Vorher\n" + table + "\n[ ] Nachher", host.text);
+        }
+    }
+
     @Test void enterContinuesAnUnindexedTaskAndStopsOnAnEmptyMarker() {
         var host = new Host("[ ] Arbeit");
         try (var plugin = new MarkdownTasks()) {
