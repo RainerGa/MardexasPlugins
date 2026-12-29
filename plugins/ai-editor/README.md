@@ -1,4 +1,4 @@
-# KI-Editor / AI Editor 2.3.0
+# KI-Editor / AI Editor 2.3.1
 
 Das Plugin erweitert Mardexas um einen dokumentbezogenen Assistenten. Es benötigt
 Plugin-API 2, Vertragsrevision 13.

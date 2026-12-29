@@ -4,7 +4,7 @@ Eigenständig versionierte Java-25-Plugins für Mardexas. Jedes Modul unter
 `plugins/` enthält POM, Manifest, Implementierung und Tests. Das Editor-SDK
 ist eine `provided`-Abhängigkeit. Neue Module werden im Root-POM registriert.
 
-## Markdown-Aufgaben 2.2
+## Markdown-Aufgaben 2.2.1
 
 Nach der Aktivierung erscheint **Aufgaben** neben dem Dokument. Checkboxen an
 der Zeile und in der Liste ändern den Status. Die Liste aktualisiert sich beim
@@ -50,7 +50,7 @@ maximal 256 Checkboxen im Umfeld des Cursors. Beim
 Initialisieren gelten Grenzen von 16 Mi UTF-16-Codeeinheiten, 49.152 Absätzen
 und rund 20.000 Indexeinträgen.
 
-## KI-Editor 2.3.0
+## KI-Editor 2.3.1
 
 Der [KI-Editor](plugins/ai-editor/README.md) ermöglicht Chat-gesteuerte Bearbeitung
 und Analyse bereits geöffneter Dokumente. Die Dokumentation beschreibt die
@@ -62,7 +62,7 @@ Tokenbudgets.
 Beide Plugins benötigen einen Mardexas-Host mit Plugin-API 2,
 Vertragsrevision 13 für den KI-Editor und 11 für Markdown Tasks. Verwende den
 dazugehörigen Editor-Quellstand und dessen SDK.
-Mardexas 1.4.0 verwendet die Maven-Version `1.4.0`. Bei einem
+Mardexas 1.5.0 verwendet die Maven-Version `1.5.0`. Bei einem
 anderen kompatiblen SDK gib dessen Version mit `-Dmardexas.sdk.version=…` an.
 
 ```sh
@@ -74,8 +74,8 @@ Signiere die erzeugte JAR mit einem externen Ed25519-Schlüssel im PKCS#8-DER-Fo
 
 ```sh
 bash scripts/package-plugin.sh plugins/markdown-tasks/manifest.json \
-  plugins/markdown-tasks/target/markdown-tasks-2.2.0.jar \
-  /path/to/publisher.pk8 markdown-tasks-2.2.0.mpx \
+  plugins/markdown-tasks/target/markdown-tasks-2.2.1.jar \
+  /path/to/publisher.pk8 markdown-tasks-2.2.1.mpx \
   /path/to/plugin-sdk.jar /path/to/gson.jar
 ```
 
@@ -97,7 +97,7 @@ mvn -B -ntp -pl integration-demos -am \
   -Djacoco.skip=true -Dsurefire.failIfNoSpecifiedTests=false \
   -Dmardexas.sandbox.tests=true \
   -Dtest=PluginHostDemoTest#externalTaskPluginNavigatesEditsAndUndoesInSandbox \
-  -Dmardexas.test.external.tasks.jar=/path/to/markdown-tasks-2.2.0.jar \
+  -Dmardexas.test.external.tasks.jar=/path/to/markdown-tasks-2.2.1.jar \
   -Dmardexas.test.external.tasks.manifest=/path/to/manifest.json package
 ```
 
@@ -169,6 +169,6 @@ Copyright © 2026 Rainer Garbotz. GPL-3.0-or-later. See [LICENSE](LICENSE).
 ## Release
 
 Run `mvn verify` with the matching editor SDK, then use
-`python3 scripts/release.py v1.0.0 publisher.pk8 publisher.der plugin-sdk.jar gson.jar release`
+`python3 scripts/release.py v1.1.0 publisher.pk8 publisher.der plugin-sdk.jar gson.jar release`
 with absolute paths to the external keys and dependencies. Upload all generated
 assets together. Add a catalog.json with name and description to each new module.
