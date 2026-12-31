@@ -67,8 +67,23 @@ anderen kompatiblen SDK gib dessen Version mit `-Dmardexas.sdk.version=…` an.
 
 ```sh
 mvn -f /path/to/RichMarkDownEditor/pom.xml -pl plugin-sdk -am install
-mvn verify
+mvn -DfailIfNoTests=true clean verify
 ```
+
+JaCoCo prüft für jedes Plugin separat, ob die JUnit-Tests mehr als 90 %
+der ausführbaren Zeilen erreichen. Unter `plugins/<name>/target/site/jacoco/index.html`
+zeigt der Bericht auch die Zweigabdeckung. Die XML-Daten stehen im selben
+Verzeichnis in `jacoco.xml`. GitHub Actions stellt die Berichte zusammen mit
+den Surefire-Ergebnissen als `plugin-test-reports` bereit. Die Tests verwenden
+Host-Doubles. Die Prüfung mit dem echten Host erfolgt im Integrationstest.
+
+Bei neuen Fällen zuerst die vorhandenen Eingaben und Ergebnisprüfungen prüfen.
+In `MarkdownTasksTest` deckt `deadlineTracksFiltersAndEditsOnlyTheSelectedTask`
+auch ungültige Kalendertage und unvollständige Eingaben ab. Der Test prüft,
+dass der Dokumenttext unverändert bleibt und kein Bearbeitungsschritt entsteht.
+`AssistantTaskTest` prüft Auswahlgrenzen und Teilfreigaben. Für die Entfernung
+einer Tabelle enthält der Vorschlag ausdrücklich `"table": null`. Die
+Integrationstests prüfen die Übergabe an den Host mit den gebauten JARs.
 
 Signiere die erzeugte JAR mit einem externen Ed25519-Schlüssel im PKCS#8-DER-Format.
 
@@ -88,17 +103,30 @@ Private Schlüssel gehören außerhalb des Projekts.
 
 ## Linux-Integrationstest
 
-Der Editor-Host-Test signiert das Modul mit einem temporären Testschlüssel und
-startet es in der Sandbox. Führe diesen Aufruf im Editor-Repository aus und
-verwende absolute Pfade zum gebauten Plugin und zu seinem Manifest.
+GitHub Actions testet beide Plugins mit dem festgelegten Mardexas-Quellstand
+und dessen Rich-Text-Area-Submodul. Der Host signiert die JARs mit einem
+temporären Testschlüssel und startet sie in der Sandbox. Die drei Tests prüfen
+Navigation, Bearbeitung und Rückgängig in Markdown Tasks, die gemeinsame
+Seitenleiste und Änderungen an mehreren Dokumenten über einen lokalen
+HTTP-Testdienst. Das Artefakt `plugin-test-reports` enthält auch die
+Surefire-Berichte des Hosts.
+
+Für den lokalen Lauf benötigst du JDK 25, einen C-Compiler, Bubblewrap,
+cgroup v2 und einen systemd-Benutzerdienst. Initialisiere das Submodul im
+Editor-Repository und prüfe dort die Sandbox. Setze `PLUGINS` auf den
+absoluten Pfad zur bereits gebauten Plugin-Sammlung.
 
 ```sh
-mvn -B -ntp -pl integration-demos -am \
+git submodule update --init --recursive
+bash packaging/check-linux-sandbox.sh
+mvn -B -ntp -pl integration-demos -am -Dtest.forkCount=1 \
   -Djacoco.skip=true -Dsurefire.failIfNoSpecifiedTests=false \
   -Dmardexas.sandbox.tests=true \
-  -Dtest=PluginHostDemoTest#externalTaskPluginNavigatesEditsAndUndoesInSandbox \
-  -Dmardexas.test.external.tasks.jar=/path/to/markdown-tasks-2.2.1.jar \
-  -Dmardexas.test.external.tasks.manifest=/path/to/manifest.json package
+  '-Dtest=PluginHostDemoTest#externalTaskPluginNavigatesEditsAndUndoesInSandbox+externalPluginsShareResizableSidebarWithIndependentTabs+externalAutomationPluginUsesBrokerAndChangesOpenDocumentsTogether' \
+  "-Dmardexas.test.external.tasks.jar=$PLUGINS/plugins/markdown-tasks/target/markdown-tasks-2.2.1.jar" \
+  "-Dmardexas.test.external.tasks.manifest=$PLUGINS/plugins/markdown-tasks/manifest.json" \
+  "-Dmardexas.test.external.automation.jar=$PLUGINS/plugins/ai-editor/target/ai-editor-2.3.1.jar" \
+  "-Dmardexas.test.external.automation.manifest=$PLUGINS/plugins/ai-editor/manifest.json" package
 ```
 
 ## Komponenten messen

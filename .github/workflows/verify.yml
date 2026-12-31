@@ -16,5 +16,37 @@ jobs:
           repository: RainerGa/Mardexas
           ref: a544071252d47e17c8c5fe989a5e29dce7c74b05
           path: host
+          submodules: recursive
       - run: mvn -B -ntp -f host/pom.xml -pl plugin-sdk -am install
-      - run: mvn -B -ntp verify
+      - run: mvn -B -ntp -DfailIfNoTests=true clean verify
+      - name: Prepare and check the Linux sandbox
+        run: bash host/packaging/setup-linux-release-ci.sh
+      - name: Exercise both plugins in the editor sandbox
+        shell: bash
+        run: |
+          tasks=( "$PWD"/plugins/markdown-tasks/target/markdown-tasks-*.jar )
+          assistant=( "$PWD"/plugins/ai-editor/target/ai-editor-*.jar )
+          [[ ${#tasks[@]} == 1 && -f "${tasks[0]}" && ${#assistant[@]} == 1 && -f "${assistant[0]}" ]]
+          mvn -B -ntp -f host/pom.xml -pl integration-demos -am \
+            -Dtest.forkCount=1 -Dsurefire.failIfNoSpecifiedTests=false -Djacoco.skip=true \
+            -Dmardexas.sandbox.tests=true \
+            '-Dtest=PluginHostDemoTest#externalTaskPluginNavigatesEditsAndUndoesInSandbox+externalPluginsShareResizableSidebarWithIndependentTabs+externalAutomationPluginUsesBrokerAndChangesOpenDocumentsTogether' \
+            "-Dmardexas.test.external.tasks.jar=${tasks[0]}" \
+            "-Dmardexas.test.external.tasks.manifest=$PWD/plugins/markdown-tasks/manifest.json" \
+            "-Dmardexas.test.external.automation.jar=${assistant[0]}" \
+            "-Dmardexas.test.external.automation.manifest=$PWD/plugins/ai-editor/manifest.json" package
+          python3 - <<'PY'
+          import xml.etree.ElementTree as ET
+          report = ET.parse("host/integration-demos/target/surefire-reports/TEST-de.richmarkdown.demo.PluginHostDemoTest.xml")
+          if len(report.findall("testcase")) != 3 or report.findall("testcase/skipped"):
+              raise SystemExit("All three external plugin scenarios must run.")
+          PY
+      - name: Retain test and coverage reports
+        if: always()
+        uses: actions/upload-artifact@v7.0.2
+        with:
+          name: plugin-test-reports
+          path: |
+            plugins/*/target/surefire-reports/
+            plugins/*/target/site/jacoco/
+            host/integration-demos/target/surefire-reports/
