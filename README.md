@@ -4,7 +4,16 @@ Eigenständig versionierte Java-25-Plugins für Mardexas. Jedes Modul unter
 `plugins/` enthält POM, Manifest, Implementierung und Tests. Das Editor-SDK
 ist eine `provided`-Abhängigkeit. Neue Module werden im Root-POM registriert.
 
-## Markdown-Aufgaben 2.2.1
+## Testabdeckung / Test coverage
+
+| Plugin | Zeilen / Lines | Zweige / Branches |
+| --- | ---: | ---: |
+| Markdown-Aufgaben | **100,00 %** | 95,16 % |
+| KI-Editor | **98,94 %** | 86,70 % |
+
+JaCoCo misst jedes Plugin einzeln. Der Build verlangt jeweils mehr als 90 % Zeilenabdeckung. Die Integration verwendet ausschließlich [Mardexas ddd6edd](https://github.com/RainerGa/Mardexas/commit/ddd6edd937e8c23fb441ea9a8b3a9d9a28cbd05e). [Prüfberichte](https://github.com/RainerGa/MardexasPlugins/actions/workflows/verify.yml)
+
+## Markdown-Aufgaben 2.2.2
 
 Nach der Aktivierung erscheint **Aufgaben** neben dem Dokument. Checkboxen an
 der Zeile und in der Liste ändern den Status. Die Liste aktualisiert sich beim
@@ -50,7 +59,7 @@ maximal 256 Checkboxen im Umfeld des Cursors. Beim
 Initialisieren gelten Grenzen von 16 Mi UTF-16-Codeeinheiten, 49.152 Absätzen
 und rund 20.000 Indexeinträgen.
 
-## KI-Editor 2.3.1
+## KI-Editor 2.3.2
 
 Der [KI-Editor](plugins/ai-editor/README.md) ermöglicht Chat-gesteuerte Bearbeitung
 und Analyse bereits geöffneter Dokumente. Die Dokumentation beschreibt die
@@ -62,20 +71,35 @@ Tokenbudgets.
 Beide Plugins benötigen einen Mardexas-Host mit Plugin-API 2,
 Vertragsrevision 13 für den KI-Editor und 11 für Markdown Tasks. Verwende den
 dazugehörigen Editor-Quellstand und dessen SDK.
-Mardexas 1.5.0 verwendet die Maven-Version `1.5.0`. Bei einem
-anderen kompatiblen SDK gib dessen Version mit `-Dmardexas.sdk.version=…` an.
+Baue das SDK 1.5.1 aus dem oben verlinkten Editorcommit. Die Integration
+prüft ausschließlich diesen Quellstand.
 
 ```sh
 mvn -f /path/to/RichMarkDownEditor/pom.xml -pl plugin-sdk -am install
-mvn verify
+mvn -DfailIfNoTests=true clean verify
 ```
+
+JaCoCo prüft für jedes Plugin separat, ob die JUnit-Tests mehr als 90 %
+der ausführbaren Zeilen erreichen. Unter `plugins/<name>/target/site/jacoco/index.html`
+zeigt der Bericht auch die Zweigabdeckung. Die XML-Daten stehen im selben
+Verzeichnis in `jacoco.xml`. GitHub Actions stellt die Berichte zusammen mit
+den Surefire-Ergebnissen als `plugin-test-reports` bereit. Die Tests verwenden
+Host-Doubles. Die Prüfung mit dem echten Host erfolgt im Integrationstest.
+
+Bei neuen Fällen zuerst die vorhandenen Eingaben und Ergebnisprüfungen prüfen.
+In `MarkdownTasksTest` deckt `deadlineTracksFiltersAndEditsOnlyTheSelectedTask`
+auch ungültige Kalendertage und unvollständige Eingaben ab. Der Test prüft,
+dass der Dokumenttext unverändert bleibt und kein Bearbeitungsschritt entsteht.
+`AssistantTaskTest` prüft Auswahlgrenzen und Teilfreigaben. Für die Entfernung
+einer Tabelle enthält der Vorschlag ausdrücklich `"table": null`. Die
+Integrationstests prüfen die Übergabe an den Host mit den gebauten JARs.
 
 Signiere die erzeugte JAR mit einem externen Ed25519-Schlüssel im PKCS#8-DER-Format.
 
 ```sh
 bash scripts/package-plugin.sh plugins/markdown-tasks/manifest.json \
-  plugins/markdown-tasks/target/markdown-tasks-2.2.1.jar \
-  /path/to/publisher.pk8 markdown-tasks-2.2.1.mpx \
+  plugins/markdown-tasks/target/markdown-tasks-2.2.2.jar \
+  /path/to/publisher.pk8 markdown-tasks-2.2.2.mpx \
   /path/to/plugin-sdk.jar /path/to/gson.jar
 ```
 
@@ -88,17 +112,30 @@ Private Schlüssel gehören außerhalb des Projekts.
 
 ## Linux-Integrationstest
 
-Der Editor-Host-Test signiert das Modul mit einem temporären Testschlüssel und
-startet es in der Sandbox. Führe diesen Aufruf im Editor-Repository aus und
-verwende absolute Pfade zum gebauten Plugin und zu seinem Manifest.
+GitHub Actions testet beide Plugins mit dem festgelegten Mardexas-Quellstand
+und dessen Rich-Text-Area-Submodul. Der Host signiert die JARs mit einem
+temporären Testschlüssel und startet sie in der Sandbox. Die drei Tests prüfen
+Navigation, Bearbeitung und Rückgängig in Markdown Tasks, die gemeinsame
+Seitenleiste und Änderungen an mehreren Dokumenten über einen lokalen
+HTTP-Testdienst. Das Artefakt `plugin-test-reports` enthält auch die
+Surefire-Berichte des Hosts.
+
+Für den lokalen Lauf benötigst du JDK 25, einen C-Compiler, Bubblewrap,
+cgroup v2 und einen systemd-Benutzerdienst. Initialisiere das Submodul im
+Editor-Repository und prüfe dort die Sandbox. Setze `PLUGINS` auf den
+absoluten Pfad zur bereits gebauten Plugin-Sammlung.
 
 ```sh
-mvn -B -ntp -pl integration-demos -am \
+git submodule update --init --recursive
+bash packaging/check-linux-sandbox.sh
+mvn -B -ntp -pl integration-demos -am -Dtest.forkCount=1 \
   -Djacoco.skip=true -Dsurefire.failIfNoSpecifiedTests=false \
   -Dmardexas.sandbox.tests=true \
-  -Dtest=PluginHostDemoTest#externalTaskPluginNavigatesEditsAndUndoesInSandbox \
-  -Dmardexas.test.external.tasks.jar=/path/to/markdown-tasks-2.2.1.jar \
-  -Dmardexas.test.external.tasks.manifest=/path/to/manifest.json package
+  '-Dtest=PluginHostDemoTest#externalTaskPluginNavigatesEditsAndUndoesInSandbox+externalPluginsShareResizableSidebarWithIndependentTabs+externalAutomationPluginUsesBrokerAndChangesOpenDocumentsTogether' \
+  "-Dmardexas.test.external.tasks.jar=$PLUGINS/plugins/markdown-tasks/target/markdown-tasks-2.2.2.jar" \
+  "-Dmardexas.test.external.tasks.manifest=$PLUGINS/plugins/markdown-tasks/manifest.json" \
+  "-Dmardexas.test.external.automation.jar=$PLUGINS/plugins/ai-editor/target/ai-editor-2.3.2.jar" \
+  "-Dmardexas.test.external.automation.manifest=$PLUGINS/plugins/ai-editor/manifest.json" package
 ```
 
 ## Komponenten messen
@@ -169,6 +206,6 @@ Copyright © 2026 Rainer Garbotz. GPL-3.0-or-later. See [LICENSE](LICENSE).
 ## Release
 
 Run `mvn verify` with the matching editor SDK, then use
-`python3 scripts/release.py v1.1.0 publisher.pk8 publisher.der plugin-sdk.jar gson.jar release`
+`python3 scripts/release.py v1.1.1 publisher.pk8 publisher.der plugin-sdk.jar gson.jar release`
 with absolute paths to the external keys and dependencies. Upload all generated
 assets together. Add a catalog.json with name and description to each new module.
