@@ -4,7 +4,16 @@ Eigenständig versionierte Java-25-Plugins für Mardexas. Jedes Modul unter
 `plugins/` enthält POM, Manifest, Implementierung und Tests. Das Editor-SDK
 ist eine `provided`-Abhängigkeit. Neue Module werden im Root-POM registriert.
 
-## Markdown-Aufgaben 2.2.1
+## Testabdeckung / Test coverage
+
+| Plugin | Zeilen / Lines | Zweige / Branches |
+| --- | ---: | ---: |
+| Markdown-Aufgaben | **100,00 %** | 95,16 % |
+| KI-Editor | **98,94 %** | 86,70 % |
+
+JaCoCo misst jedes Plugin einzeln. Der Build verlangt jeweils mehr als 90 % Zeilenabdeckung. Die Integration verwendet ausschließlich [Mardexas ddd6edd](https://github.com/RainerGa/Mardexas/commit/ddd6edd937e8c23fb441ea9a8b3a9d9a28cbd05e). [Prüfberichte](https://github.com/RainerGa/MardexasPlugins/actions/workflows/verify.yml)
+
+## Markdown-Aufgaben 2.2.2
 
 Nach der Aktivierung erscheint **Aufgaben** neben dem Dokument. Checkboxen an
 der Zeile und in der Liste ändern den Status. Die Liste aktualisiert sich beim
@@ -50,7 +59,7 @@ maximal 256 Checkboxen im Umfeld des Cursors. Beim
 Initialisieren gelten Grenzen von 16 Mi UTF-16-Codeeinheiten, 49.152 Absätzen
 und rund 20.000 Indexeinträgen.
 
-## KI-Editor 2.3.1
+## KI-Editor 2.3.2
 
 Der [KI-Editor](plugins/ai-editor/README.md) ermöglicht Chat-gesteuerte Bearbeitung
 und Analyse bereits geöffneter Dokumente. Die Dokumentation beschreibt die
@@ -62,8 +71,8 @@ Tokenbudgets.
 Beide Plugins benötigen einen Mardexas-Host mit Plugin-API 2,
 Vertragsrevision 13 für den KI-Editor und 11 für Markdown Tasks. Verwende den
 dazugehörigen Editor-Quellstand und dessen SDK.
-Mardexas 1.5.0 verwendet die Maven-Version `1.5.0`. Bei einem
-anderen kompatiblen SDK gib dessen Version mit `-Dmardexas.sdk.version=…` an.
+Baue das SDK 1.5.1 aus dem oben verlinkten Editorcommit. Die Integration
+prüft ausschließlich diesen Quellstand.
 
 ```sh
 mvn -f /path/to/RichMarkDownEditor/pom.xml -pl plugin-sdk -am install
@@ -89,8 +98,8 @@ Signiere die erzeugte JAR mit einem externen Ed25519-Schlüssel im PKCS#8-DER-Fo
 
 ```sh
 bash scripts/package-plugin.sh plugins/markdown-tasks/manifest.json \
-  plugins/markdown-tasks/target/markdown-tasks-2.2.1.jar \
-  /path/to/publisher.pk8 markdown-tasks-2.2.1.mpx \
+  plugins/markdown-tasks/target/markdown-tasks-2.2.2.jar \
+  /path/to/publisher.pk8 markdown-tasks-2.2.2.mpx \
   /path/to/plugin-sdk.jar /path/to/gson.jar
 ```
 
@@ -123,9 +132,9 @@ mvn -B -ntp -pl integration-demos -am -Dtest.forkCount=1 \
   -Djacoco.skip=true -Dsurefire.failIfNoSpecifiedTests=false \
   -Dmardexas.sandbox.tests=true \
   '-Dtest=PluginHostDemoTest#externalTaskPluginNavigatesEditsAndUndoesInSandbox+externalPluginsShareResizableSidebarWithIndependentTabs+externalAutomationPluginUsesBrokerAndChangesOpenDocumentsTogether' \
-  "-Dmardexas.test.external.tasks.jar=$PLUGINS/plugins/markdown-tasks/target/markdown-tasks-2.2.1.jar" \
+  "-Dmardexas.test.external.tasks.jar=$PLUGINS/plugins/markdown-tasks/target/markdown-tasks-2.2.2.jar" \
   "-Dmardexas.test.external.tasks.manifest=$PLUGINS/plugins/markdown-tasks/manifest.json" \
-  "-Dmardexas.test.external.automation.jar=$PLUGINS/plugins/ai-editor/target/ai-editor-2.3.1.jar" \
+  "-Dmardexas.test.external.automation.jar=$PLUGINS/plugins/ai-editor/target/ai-editor-2.3.2.jar" \
   "-Dmardexas.test.external.automation.manifest=$PLUGINS/plugins/ai-editor/manifest.json" package
 ```
 
@@ -197,6 +206,6 @@ Copyright © 2026 Rainer Garbotz. GPL-3.0-or-later. See [LICENSE](LICENSE).
 ## Release
 
 Run `mvn verify` with the matching editor SDK, then use
-`python3 scripts/release.py v1.1.0 publisher.pk8 publisher.der plugin-sdk.jar gson.jar release`
+`python3 scripts/release.py v1.1.1 publisher.pk8 publisher.der plugin-sdk.jar gson.jar release`
 with absolute paths to the external keys and dependencies. Upload all generated
 assets together. Add a catalog.json with name and description to each new module.
