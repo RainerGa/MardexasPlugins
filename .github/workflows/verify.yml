@@ -1,5 +1,16 @@
 name: Verify plugins
-on: [push, pull_request]
+on:
+  push:
+    branches: [main]
+    paths-ignore: ['README*.md', 'plugins/*/README*.md', 'docs/**', 'releases/*.md']
+  pull_request:
+    paths-ignore: ['README*.md', 'plugins/*/README*.md', 'docs/**', 'releases/*.md']
+  workflow_dispatch:
+
+concurrency:
+  group: verify-plugins-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 permissions:
   contents: read
 jobs:
@@ -11,10 +22,11 @@ jobs:
         with:
           distribution: temurin
           java-version: '25'
+          cache: maven
       - uses: actions/checkout@v7.0.1
         with:
           repository: RainerGa/Mardexas
-          ref: ddd6edd937e8c23fb441ea9a8b3a9d9a28cbd05e
+          ref: 254d2b42511f2ce3079715a6b5d0bbe3c861aa95
           path: host
           submodules: recursive
       - run: mvn -B -ntp -f host/pom.xml -pl plugin-sdk -am install
@@ -41,6 +53,13 @@ jobs:
           if len(report.findall("testcase")) != 3 or report.findall("testcase/skipped"):
               raise SystemExit("All three external plugin scenarios must run.")
           PY
+      - name: Retain the tested plugin binaries for local signing
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        uses: actions/upload-artifact@v7.0.2
+        with:
+          name: verified-plugin-jars
+          path: plugins/*/target/*.jar
+          if-no-files-found: error
       - name: Retain test and coverage reports
         if: always()
         uses: actions/upload-artifact@v7.0.2
